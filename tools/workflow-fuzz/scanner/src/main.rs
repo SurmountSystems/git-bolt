@@ -15,7 +15,9 @@ fn main() {
         match git_bolt::pins::scan_workflow("workflow", &String::from_utf8(bytes).unwrap()) {
             Err(_) => writeln!(out, "refused").unwrap(),
             Ok(uses) => {
-                let actions = uses.actions.iter().map(|action| format!("{}@{}", action.repo, action.git_ref));
+                // `git-bolt` names an action by its URL, but `uses:` and the YAML library name it as `owner/repo`.
+                let actions =
+                    uses.actions.iter().map(|action| format!("{}@{}", action.repo.strip_prefix("https://github.com/").unwrap_or(&action.repo), action.git_ref));
                 let all = actions.chain(uses.local.into_iter().map(|(_, path)| path));
                 let hex = |text: String| text.bytes().map(|byte| format!("{byte:02x}")).collect::<String>();
                 writeln!(out, "read {}", all.map(hex).collect::<Vec<_>>().join(" ")).unwrap();
