@@ -330,6 +330,12 @@ fn a_github_url_with_capitals_is_the_same_repository() {
     pins.run(&["lock"]).ok();
     assert_eq!(pins.lockfile(), commit_row);
 
+    pins.policy("unlisted = ignore\npin https://GitHub.com/Acme/Act.GIT/ commit\n");
+    fs::remove_file(pins.repo.join(".bolt/pins.lock")).unwrap();
+    pins.run(&["lock"]).ok();
+    assert_eq!(pins.lockfile(), commit_row);
+    assert_has(&pins.verify().ok(), &["OK, 1 pinned action in 1 file"]);
+
     pins.policy("unlisted = ignore\npin https://github.com/Acme/Act commit\n");
     fs::remove_file(pins.repo.join(".bolt/pins.lock")).unwrap();
     pins.run(&["lock"]).ok();

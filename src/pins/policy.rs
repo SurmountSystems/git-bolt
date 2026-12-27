@@ -103,8 +103,14 @@ pub fn repo_url(text: &str) -> Result<String, String> {
     if host_part.is_empty() || host_part.starts_with('-') || host_part.starts_with('.') {
         return Err(bad());
     }
+    let lower_path;
+    let path = if host_part == "github.com" {
+        lower_path = path.to_ascii_lowercase();
+        lower_path.as_str()
+    } else {
+        path
+    };
     let canon_path = clean_path(path)?;
-    let canon_path = if host_part == "github.com" { canon_path.to_ascii_lowercase() } else { canon_path };
     Ok(format!("{scheme}://{canon_auth}/{canon_path}"))
 }
 

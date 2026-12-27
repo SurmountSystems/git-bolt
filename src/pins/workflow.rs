@@ -578,6 +578,7 @@ fn first_files(top: &Path) -> Result<Vec<PathBuf>, String> {
 /// Finds the files behind a local `uses:`, or `None` if there are none. GitHub looks up `./dir` in
 /// what the job has checked out, and `$/dir` in the repository of the file that names it.
 fn local_files(top: &Path, checkout: &Path, local: &str) -> Result<Option<Vec<PathBuf>>, String> {
+    normalize_remote_local_path(local)?;
     let path = &local[2..];
     let Ok(target) = fs::canonicalize(checkout.join(path.trim_start_matches('/'))) else {
         return if local.starts_with('$') { Err(format!("`uses: {}` is not in this repository", sanitize_for_tty(local))) } else { Ok(None) };
@@ -585,11 +586,15 @@ fn local_files(top: &Path, checkout: &Path, local: &str) -> Result<Option<Vec<Pa
     let present = |names: [&str; 2]| names.iter().filter_map(|name| fs::canonicalize(target.join(name)).ok()).collect::<Vec<_>>();
     let is_dir = target.is_dir();
     let files = if is_dir { present(["action.yml", "action.yaml"]) } else { vec![target.clone()] };
-    if !target.starts_with(top) || files.iter().any(|file| !file.starts_with(top)) {
+    let dockerfiles = if is_dir && files.is_empty() { present(["Dockerfile", "dockerfile"]) } else { Vec::new() };
+    if !target.starts_with(top) || files.iter().any(|file| !file.starts_with(top)) || dockerfiles.iter().any(|file| !file.starts_with(top)) {
         return Err(format!("`uses: {}` leads out of the repository", sanitize_for_tty(local)));
     }
+    if is_dir && files.iter().any(|file| file.is_dir()) {
+        return Err(format!("`uses: {}` has a directory named action.yml", sanitize_for_tty(local)));
+    }
     // An action can also be a bare Dockerfile, which has no `uses:` to read.
-    let known = !files.is_empty() || !present(["Dockerfile", "dockerfile"]).is_empty();
+    let known = !files.is_empty() || dockerfiles.iter().any(|file| file.is_file());
     if !known && local.starts_with('$') {
         return Err(format!("`uses: {}` has no action.yml", sanitize_for_tty(local)));
     }
@@ -958,12 +963,23 @@ jobs: # all of them
 
         fs::write(tmp.path().join("outside.yml"), "a: b\n").unwrap();
         #[cfg(unix)]
-        fs::create_dir(top.join("linked")).and_then(|()| std::os::unix::fs::symlink("../../outside.yml", top.join("linked/action.yml"))).unwrap();
-        for outside in ["../outside.yml", "..", "linked"] {
-            if cfg!(unix) || outside != "linked" {
+        {
+            fs::create_dir(top.join("linked")).and_then(|()| std::os::unix::fs::symlink("../../outside.yml", top.join("linked/action.yml"))).unwrap();
+            fs::create_dir(top.join("linked-docker"))
+                .and_then(|()| std::os::unix::fs::symlink("../../outside.yml", top.join("linked-docker/Dockerfile")))
+                .unwrap();
+        }
+        for outside in ["../outside.yml", "../does-not-exist", "..", "linked", "linked-docker"] {
+            if cfg!(unix) || !matches!(outside, "linked" | "linked-docker") {
                 write(".github/workflows/ci.YML", &format!("jobs:\n  a:\n    uses: ./{outside}\n"));
                 assert!(actions_used(&top).unwrap_err().contains("out of the repository"), "{outside}");
             }
         }
+        fs::create_dir_all(top.join("dir-action/action.yml")).unwrap();
+        write(".github/workflows/ci.YML", "jobs:\n  a:\n    steps:\n      - uses: ./dir-action\n");
+        assert!(actions_used(&top).unwrap_err().contains("directory named action.yml"));
+        fs::create_dir_all(top.join("dir-docker/Dockerfile")).unwrap();
+        write(".github/workflows/ci.YML", "jobs:\n  a:\n    steps:\n      - uses: $/dir-docker\n");
+        assert!(actions_used(&top).unwrap_err().contains("has no action.yml"));
     }
 }
