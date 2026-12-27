@@ -67,7 +67,7 @@ The whole procedure is in [chapter 5 of our manual](https://github.com/servil-so
 
 ## What this does not cover
 
-- **No human auditor has examined `git-bolt` yet.** AI models find a lot, and they also miss things.
+- **AI audits catch only what the models notice.** Each audit works alongside tests, planted faults, and formal proofs; none of them replaces the others.
 - **Nothing is proved about the Rust code.** The proofs are about the format. We use examples to test whether the code follows the format.
 - **We rely on others:** on Git, on the compiler, on the operating system, and on the assumption that nobody can find two inputs with the same BLAKE3 hash.
 - **The code that is released is a little newer than the code that was audited,** because it contains the fixes. Another model reviews the fixes, but not as thoroughly as the audit.

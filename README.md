@@ -196,7 +196,7 @@ For existing SHA-1 repositories, switching to SHA-256 means converting into a ne
 - **There is a [proof in Lean](lean/README.md)** that two commits with the same digest have the same files, messages and history, unless somebody has found two inputs with the same BLAKE3 hash. It is about the format, and not about our program.
 - **We test the tests:** a program puts more than two hundred mistakes into the code, one at a time, and the tests have to notice each of them.
 - **Two machines build each binary,** and we publish it only if both produce the same bytes.
-- **Before every major release, AI models from three companies look for mistakes in all the code.** We announce the review before it starts and publish all the answers in [`audits/`](audits). No human auditor has examined `git-bolt` yet.
+- **Before every major release, AI models from three companies look for mistakes in all the code.** We announce the review before it starts and publish all the answers in [`audits/`](audits).
 - **It is written in Rust without `unsafe`.** It uses one library, [our own BLAKE3](https://github.com/servil-software-factory/BLAKE3), which has assembly code and `unsafe` in it. For everything else it relies on Git.
 
 [Quality](QUALITY.md) has the details, and says what all of this does not cover.
