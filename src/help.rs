@@ -1,6 +1,6 @@
 //! The commands: their names, options and texts, and what runs them.
 
-use crate::cli::Command;
+use crate::cli::{Command, Opt};
 use crate::commands::{self, version};
 
 pub const EXIT_CODES: &str = "\
@@ -27,10 +27,10 @@ const PLAIN: Command = Command { name: "", summary: "", usage: &[""], about: "",
 
 const VERIFY_SIG: &str = "Git also has to find the signature good of each tag that states a digest.";
 const NO_SHALLOW: &str = "Fail if a part of the history is missing here.";
-const POLICY: (&str, &str) = ("--policy <file>", "Use this file in place of .bolt/policy.");
-const LOCKFILE: (&str, &str) = ("--lockfile <file>", "Use this file in place of .bolt/pins.lock.");
-const MAP: (&str, &str) = ("--map <repo-url>=<url>", "Fetch this repo from another URL/path (or <owner>/<name>=<url>). Repeatable.");
-const GITHUB_BASE: (&str, &str) = ("--github-base <url>", "Rewrite https://github.com/ URLs to fetch from this server instead.");
+const POLICY: Opt = Opt::one("--policy", "<file>", "Use this file in place of .bolt/policy.");
+const LOCKFILE: Opt = Opt::one("--lockfile", "<file>", "Use this file in place of .bolt/pins.lock.");
+const MAP: Opt = Opt::many("--map", "<repo-url>=<url>", "Fetch this repo from another URL/path (or <owner>/<name>=<url>). Repeatable.");
+const GITHUB_BASE: Opt = Opt::one("--github-base", "<url>", "Rewrite https://github.com/ URLs to fetch from this server instead.");
 
 pub const COMMANDS: &[Command] = &[
     Command {
@@ -40,9 +40,9 @@ pub const COMMANDS: &[Command] = &[
         about: "From now on, Git runs git-bolt each time before it writes a branch or a tag, and writes nothing if something
 is wrong with what that leads to. This needs Git 2.54+. Your commits are not changed.",
         options: &[
-            ("--global", "In all your repositories. This is the default."),
-            ("--local", "Only in this repository, whatever is configured for the others."),
-            (
+            Opt::flag("--global", "In all your repositories. This is the default."),
+            Opt::flag("--local", "Only in this repository, whatever is configured for the others."),
+            Opt::flag(
                 "--stamp-commits",
                 "Also write a stamp into each new commit: the digests of its files and of its parents. The
 commit gets another Git ID by that. This needs --global or --local.",
@@ -59,7 +59,10 @@ To refuse what is fetched without a stamp:      git config bolt.missing error",
         usage: &["[--global | --local]"],
         about: "Turns the hooks of git-bolt off. Do this before you uninstall it: Git writes nothing while a hook that it
 should run is missing.",
-        options: &[("--global", "In all your repositories. This is the default."), ("--local", "Only in this repository, also if they are on in the others.")],
+        options: &[
+            Opt::flag("--global", "In all your repositories. This is the default."),
+            Opt::flag("--local", "Only in this repository, also if they are on in the others."),
+        ],
         more: "git-bolt needs all files, so it cannot verify a partial clone. To leave one out when you make it:
   git clone -c hook.bolt-reference-transaction.enabled=false --filter=blob:none <address>",
         run: commands::disable,
@@ -73,7 +76,7 @@ should run is missing.",
 digests in names, tags and stamps, and against the Notebook of this repository, which then records it. If
 something is wrong, the branch or tag stays as it was, and nothing of it is left in FETCH_HEAD. What a tag or
 branch is called where it comes from counts too, also if it is only written to FETCH_HEAD.",
-        options: &[("--verify-sig", VERIFY_SIG)],
+        options: &[Opt::flag("--verify-sig", VERIFY_SIG)],
         more: "Submodules are not fetched. Hooks in the hooks directory of this repository do not run meanwhile.",
         operands: 0..=usize::MAX,
         run: commands::fetch,
@@ -87,10 +90,10 @@ branch is called where it comes from counts too, also if it is only written to F
 tags and stamps, and against the Notebook of this repository, which then records what is new. If there is a
 policy or a lockfile in .bolt/, it also verifies the actions, like `git bolt verify pins`.",
         options: &[
-            ("--read-only", "Record nothing, and keep no copy of what is wrong."),
-            ("--verify-sig", VERIFY_SIG),
-            ("--no-shallow", NO_SHALLOW),
-            ("--skip-pins", "Leave out the actions."),
+            Opt::flag("--read-only", "Record nothing, and keep no copy of what is wrong."),
+            Opt::flag("--verify-sig", VERIFY_SIG),
+            Opt::flag("--no-shallow", NO_SHALLOW),
+            Opt::flag("--skip-pins", "Leave out the actions."),
         ],
         run: commands::verify,
         ..PLAIN
@@ -101,10 +104,10 @@ policy or a lockfile in .bolt/, it also verifies the actions, like `git bolt ver
         usage: &["<name> [--no-verify-sig] [--tree-only | --strict] [--no-shallow]"],
         about: "Verifies the digests in the name and in the message of a tag, and has Git check its signature.",
         options: &[
-            ("--no-verify-sig", "Do not check the signature."),
-            ("--tree-only", "Verify only the files of the release, and not its history. This works in a shallow clone."),
-            ("--strict", "The commit also has to have a complete stamp."),
-            ("--no-shallow", NO_SHALLOW),
+            Opt::flag("--no-verify-sig", "Do not check the signature."),
+            Opt::flag("--tree-only", "Verify only the files of the release, and not its history. This works in a shallow clone."),
+            Opt::flag("--strict", "The commit also has to have a complete stamp."),
+            Opt::flag("--no-shallow", NO_SHALLOW),
         ],
         operands: 1..=1,
         run: commands::verify_tag,
@@ -129,11 +132,11 @@ commit's tree without asking Git to filter bytes and without following symbolic 
 content, missing entries, unexpected extra files (including gitignored files), mismatched Unix executable
 bits, or mismatched symbolic link targets.",
         options: &[
-            ("--expect <digest>", "The commit (or its files with --tree-only) has to have this digest.\nThis can be given more than once."),
-            ("--strict", "The commit also has to have a complete stamp."),
-            ("--tree-only", "Verify only the files of the commit, and not its history.\nThis works in a shallow clone."),
-            ("--no-shallow", NO_SHALLOW),
-            ("--skip-submodules", "Leave out non-empty submodule directories instead of failing on their\nunverified files."),
+            Opt::many("--expect", "<digest>", "The commit (or its files with --tree-only) has to have this digest.\nThis can be given more than once."),
+            Opt::flag("--strict", "The commit also has to have a complete stamp."),
+            Opt::flag("--tree-only", "Verify only the files of the commit, and not its history.\nThis works in a shallow clone."),
+            Opt::flag("--no-shallow", NO_SHALLOW),
+            Opt::flag("--skip-submodules", "Leave out non-empty submodule directories instead of failing on their\nunverified files."),
         ],
         more: "A checkout mismatch exits 1; exit codes 2 and 4 are only about the commit and its digests. Also fails on
 special files, nested .git directories, core.worktree, core.symlinks=false checkouts, and non-empty
@@ -148,10 +151,10 @@ submodules. Tag signatures are not checked here; use `git bolt verify tag`.",
         usage: &["[<commit>] [--expect <digest>] [--strict] [--no-shallow] [--json]"],
         about: "Verifies a commit with its whole history, HEAD if none is named, and shows its digest and its stamp.",
         options: &[
-            ("--expect <digest>", "The commit has to have this digest. This can be given more than once."),
-            ("--strict", "The commit has to have a complete stamp."),
-            ("--no-shallow", NO_SHALLOW),
-            ("--json", "Print the result as JSON."),
+            Opt::many("--expect", "<digest>", "The commit has to have this digest. This can be given more than once."),
+            Opt::flag("--strict", "The commit has to have a complete stamp."),
+            Opt::flag("--no-shallow", NO_SHALLOW),
+            Opt::flag("--json", "Print the result as JSON."),
         ],
         operands: 0..=1,
         run: commands::check,
@@ -162,7 +165,7 @@ submodules. Tag signatures are not checked here; use `git bolt verify tag`.",
         summary: "print the digest of a commit, or of its files",
         usage: &["[<commit>] [--tree]"],
         about: "Prints the digest of a commit, HEAD if none is named. It covers all its files and its whole history.",
-        options: &[("--tree", "Print the digest of its files alone. This works in a shallow clone.")],
+        options: &[Opt::flag("--tree", "Print the digest of its files alone. This works in a shallow clone.")],
         operands: 0..=1,
         run: commands::id,
         ..PLAIN
@@ -178,12 +181,12 @@ submodules. Tag signatures are not checked here; use `git bolt verify tag`.",
         about: "Makes a signed tag with the digests of the commit and of its files in the message, and prints its name. The
 commit is HEAD if none is named. It is verified first, with its whole history.",
         options: &[
-            ("-m <message>", "What stands above the digests. The default is the name of the tag."),
-            ("--digest-name", "Also put the digest of the commit into the name: <name>+b3-<52 characters>."),
-            ("--unsigned", "Do not sign it."),
-            ("--lightweight", "Make a tag that is only a name with the digest in it, without a message."),
-            ("--format", "Make no tag, and only print this name."),
-            ("--strict", "The commit has to have a complete stamp."),
+            Opt::one("-m", "<message>", "What stands above the digests. The default is the name of the tag."),
+            Opt::flag("--digest-name", "Also put the digest of the commit into the name: <name>+b3-<52 characters>."),
+            Opt::flag("--unsigned", "Do not sign it."),
+            Opt::flag("--lightweight", "Make a tag that is only a name with the digest in it, without a message."),
+            Opt::flag("--format", "Make no tag, and only print this name."),
+            Opt::flag("--strict", "The commit has to have a complete stamp."),
         ],
         operands: 1..=2,
         run: commands::tag,
@@ -201,10 +204,10 @@ to .bolt/pins.lock using explicit host-neutral repository URLs (# git-bolt-pins-
 Non-workflow rows already in .bolt/pins.lock are verified and preserved unless --prune
 is passed. An existing digest is never silently replaced.",
         options: &[
-            ("--check", "Write nothing, and fail if the file is not as `git bolt lock` would write it."),
-            ("--full-history", "Write digests that cover the history of each pin, and not only its files."),
-            ("--prune", "Remove rows for repositories not referenced by workflows or `--pin`."),
-            ("--pin <repo-url>@<id>", "Pin an explicit host-neutral repository URL and full commit ID. Repeatable."),
+            Opt::flag("--check", "Write nothing, and fail if the file is not as `git bolt lock` would write it."),
+            Opt::flag("--full-history", "Write digests that cover the history of each pin, and not only its files."),
+            Opt::flag("--prune", "Remove rows for repositories not referenced by workflows or `--pin`."),
+            Opt::many("--pin", "<repo-url>@<id>", "Pin an explicit host-neutral repository URL and full commit ID. Repeatable."),
             POLICY,
             LOCKFILE,
             MAP,
@@ -265,7 +268,7 @@ hashes them. Two different objects with one ID are PROOF OF A HASH COLLISION (ex
         summary: "show how git-bolt is set up here",
         usage: &["[--json]"],
         about: "Shows whether the hooks are on, and what there is of a Notebook, a policy and a lockfile in this repository.",
-        options: &[("--json", "Print it as JSON, without anything that is particular to this machine.")],
+        options: &[Opt::flag("--json", "Print it as JSON, without anything that is particular to this machine.")],
         run: commands::status,
         ..PLAIN
     },
@@ -274,7 +277,7 @@ hashes them. Two different objects with one ID are PROOF OF A HASH COLLISION (ex
         summary: "look for problems in this setup",
         usage: &["[--json]"],
         about: "Looks for problems with Git, the hooks, the settings and this repository, and says what to do about them.",
-        options: &[("--json", "Print it as JSON, without anything that is particular to this machine.")],
+        options: &[Opt::flag("--json", "Print it as JSON, without anything that is particular to this machine.")],
         run: commands::doctor,
         ..PLAIN
     },
@@ -286,7 +289,7 @@ hashes them. Two different objects with one ID are PROOF OF A HASH COLLISION (ex
 versions 1 and 2, compares everything with the Notebook that git-bolt 5 kept for all repositories, records it
 in the one that this repository has for itself, and says what is still to do. The old Notebook is only read.
 When all your repositories are done, delete it: git-bolt 7 will not know it any more.",
-        options: &[("--from <directory>", "Where the Notebook of git-bolt 5 is, if it is not in its usual place.")],
+        options: &[Opt::one("--from", "<directory>", "Where the Notebook of git-bolt 5 is, if it is not in its usual place.")],
         more: "For a repository whose path is not UTF-8, change into it and run `git bolt migrate` without arguments.",
         operands: 0..=usize::MAX,
         run: commands::migrate,

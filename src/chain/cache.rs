@@ -1,7 +1,7 @@
 //! What is known of the objects that a run comes across. The commands that people run start with
 //! nothing. The hooks go on from what an earlier one verified, as far as that still holds (`bolt-frontier/`).
 
-use super::{ChainError, Stamp, Verified};
+use super::{ChainError, History, Stamp, Verified};
 use crate::cache::{Fact, Frontier};
 use crate::digest::B3Digest;
 use crate::git::{GitOid, GitRepo, ObjKind};
@@ -60,7 +60,7 @@ impl DigestCache {
             return Some(known.value);
         }
         let Fact::Commit(digest, stamp) = self.lookup(oid)? else { return None };
-        let value = Verified { digest: Some(digest), stamp, missing: None };
+        let value = Verified { history: History::Complete(digest), stamp };
         self.commits.insert(*oid, Known { value, old: true });
         Some(value)
     }
@@ -72,7 +72,7 @@ impl DigestCache {
 
     /// The commit with this digest, if this run has come across it.
     pub(super) fn commit_with(&self, digest: &B3Digest) -> Option<GitOid> {
-        self.commits.iter().filter(|(_, known)| known.value.digest == Some(*digest)).map(|(oid, _)| *oid).min()
+        self.commits.iter().filter(|(_, known)| known.value.digest() == Some(*digest)).map(|(oid, _)| *oid).min()
     }
 
     /// Whether a commit was verified with all of its history, or something in that is known to be wrong.
@@ -127,7 +127,7 @@ impl DigestCache {
     pub(super) fn computed(&self) -> impl Iterator<Item = (ObjKind, GitOid, B3Digest)> + '_ {
         let files = self.files.iter().filter(|(_, file)| !file.old).map(|(&oid, file)| (ObjKind::Blob, oid, file.value));
         let trees = self.trees.iter().filter(|(_, tree)| !tree.old).map(|(&oid, tree)| (ObjKind::Tree, oid, tree.value.digest));
-        let commits = self.commits.iter().filter(|(_, commit)| !commit.old).filter_map(|(&oid, commit)| Some((ObjKind::Commit, oid, commit.value.digest?)));
+        let commits = self.commits.iter().filter(|(_, commit)| !commit.old).filter_map(|(&oid, commit)| Some((ObjKind::Commit, oid, commit.value.digest()?)));
         files.chain(trees).chain(commits)
     }
 
@@ -143,7 +143,7 @@ impl DigestCache {
         }
         if frontier.takes_commits() {
             let new = self.commits.into_iter().filter(|(_, commit)| !commit.old);
-            facts.extend(new.filter_map(|(oid, commit)| Some((oid, Fact::Commit(commit.value.digest?, commit.value.stamp)))));
+            facts.extend(new.filter_map(|(oid, commit)| Some((oid, Fact::Commit(commit.value.digest()?, commit.value.stamp)))));
         }
         Some((frontier, facts))
     }

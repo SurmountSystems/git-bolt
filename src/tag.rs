@@ -442,7 +442,7 @@ fn measure(repo: &mut GitRepo, rev: &str, stamp: bool) -> Result<(GitOid, B3Dige
         return Err(BoltError::policy(format!("commit {} has no complete stamp", commit.to_hex())));
     }
     let digest = verified
-        .digest
+        .digest()
         .ok_or_else(|| BoltError::policy("a part of the history is missing (shallow clone), so the commit has no digest; fetch the whole history first"))?;
     Ok((commit, files, digest))
 }

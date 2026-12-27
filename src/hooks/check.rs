@@ -57,12 +57,12 @@ pub fn to_json(Checked { report, stated }: &Checked, error: Option<&BoltError>) 
     let list = |items: Vec<String>| format!("[{}]", items.join(", "));
     let fields = [
         ("commit", json_string(&report.commit.to_hex())),
-        ("digest", digest(report.verified.digest)),
+        ("digest", digest(report.verified.digest())),
         ("files", digest(Some(report.files))),
         ("compared", list(stated.iter().map(|stated| json_string(stated.place())).collect())),
         ("stamp", json_string(report.verified.stamp.as_str())),
         ("other_stamps", list(report.other_stamps.iter().map(|name| json_string(name)).collect())),
-        ("history_ends_at", report.verified.missing.map_or_else(|| "null".to_owned(), |at| json_string(&at.to_hex()))),
+        ("history_ends_at", report.verified.missing().map_or_else(|| "null".to_owned(), |at| json_string(&at.to_hex()))),
         ("submodules", report.submodules.to_string()),
         ("commits", report.commits.to_string()),
         ("stamped_commits", report.stamped.to_string()),
@@ -86,8 +86,8 @@ fn compared(stated: &[Stated]) -> String {
 /// What `git bolt check` prints.
 pub fn describe(rev: &str, Checked { report, stated }: &Checked) -> String {
     let verified = &report.verified;
-    let digest = verified.digest.map_or_else(|| "none, because a part of the history is missing here".to_owned(), |digest| Digest::new(digest).to_string());
-    let history = verified.missing.map_or_else(|| "complete".to_owned(), |at| format!("the parents of {} are missing", at.to_hex()));
+    let digest = verified.digest().map_or_else(|| "none, because a part of the history is missing here".to_owned(), |digest| Digest::new(digest).to_string());
+    let history = verified.missing().map_or_else(|| "complete".to_owned(), |at| format!("the parents of {} are missing", at.to_hex()));
     let stamp = match verified.stamp {
         Stamp::Verified => "complete and right",
         Stamp::Partial => "right as far as it can be checked: a part of the history is missing",

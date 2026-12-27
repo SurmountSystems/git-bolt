@@ -23,6 +23,6 @@ pub use error::{ChainError, ChainErrorKind};
 pub(crate) use hash::{follow_tags, hash_content};
 pub(crate) use stamp::Stamps;
 pub use stamp::{Record, Stamp};
-pub use verify::{CommitReport, Verified, Verifier};
+pub use verify::{CommitReport, History, Verified, Verifier};
 pub(crate) use write::Stamped;
 pub use write::{add_record, stamp_commit};

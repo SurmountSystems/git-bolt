@@ -4,7 +4,7 @@
 mod support;
 use git_bolt::base32;
 use git_bolt::canonical::hash_with_context;
-use git_bolt::chain::{Stamp, Verified, Verifier};
+use git_bolt::chain::{History, Stamp, Verified, Verifier};
 use git_bolt::git::{GitOid, ObjKind};
 use git_bolt::hex::to_hex;
 use std::collections::{BTreeMap, BTreeSet};
@@ -82,7 +82,7 @@ impl Reference<'_> {
         let files = self.directory(&tree);
         let is_cut = !parents.is_empty() && self.cut.contains(id);
         let known: Vec<Option<Verified>> = parents.iter().map(|parent| (!is_cut).then(|| self.commit(parent))).collect();
-        let digests: Vec<Option<Bytes>> = known.iter().map(|parent| parent.and_then(|parent| parent.digest)).collect();
+        let digests: Vec<Option<Bytes>> = known.iter().map(|parent| parent.and_then(|parent| parent.digest())).collect();
 
         let mut hashed = format!("tree {}\n", to_hex(&files));
         digests.iter().for_each(|digest| hashed += &format!("parent {}\n", to_hex(&digest.unwrap_or_default())));
@@ -118,8 +118,13 @@ impl Reference<'_> {
             }
             if digest.is_some() { Stamp::Verified } else { Stamp::Partial }
         });
-        let missing = if is_cut { Some(GitOid::from_hex_auto(id).unwrap()) } else { known.iter().flatten().find_map(|parent| parent.missing) };
-        let verified = Verified { digest, stamp, missing };
+        let missing = if is_cut { Some(GitOid::from_hex_auto(id).unwrap()) } else { known.iter().flatten().find_map(|parent| parent.missing()) };
+        let history = match (digest, missing) {
+            (Some(digest), None) => History::Complete(digest),
+            (None, Some(missing)) => History::Incomplete { missing },
+            other => panic!("unexpected reference history state: {other:?}"),
+        };
+        let verified = Verified { history, stamp };
         self.commits.insert(id.to_owned(), verified);
         verified
     }
@@ -210,11 +215,11 @@ fn a_repository_has_the_digests_and_stamps_of_the_definition() {
                 for verified in [alone.commit(&id), together.commit(&id)].map(Result::unwrap) {
                     // Which of several ends of the history is named may depend on the way there.
                     assert_eq!(
-                        (verified.digest, verified.stamp, verified.missing.is_some()),
-                        (expected.digest, expected.stamp, expected.missing.is_some()),
+                        (verified.digest(), verified.stamp, verified.missing().is_some()),
+                        (expected.digest(), expected.stamp, expected.missing().is_some()),
                         "{commit}"
                     );
-                    assert!(verified.missing.is_none_or(|at| reference.cut.contains(&at.to_hex())));
+                    assert!(verified.missing().is_none_or(|at| reference.cut.contains(&at.to_hex())));
                 }
             }
             drop(together);

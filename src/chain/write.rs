@@ -83,9 +83,9 @@ impl Verifier<'_> {
             false => None,
         };
         let (tree, parents) = parse_commit(&raw, format).map_err(ChainError::malformed)?;
-        let parents = parents.iter().map(|parent| {
-            let verified = self.commit(parent)?;
-            Ok((*parent, verified.digest.ok_or_else(|| ChainError::shallow(&verified.missing.unwrap_or(*parent)))?))
+        let parents = parents.iter().map(|parent| match self.commit(parent)?.history {
+            super::History::Complete(digest) => Ok((*parent, digest)),
+            super::History::Incomplete { missing } => Err(ChainError::shallow(&missing)),
         });
         let parents = parents.collect::<Result<_, ChainError>>()?;
         let record = Record::new((tree, tree_digest(self.repo, &tree, &mut self.cache)?.digest), parents)?;
@@ -98,7 +98,7 @@ impl Verifier<'_> {
         }
         let commit = write_commit(self.repo, &mut self.cache, &stamped)?;
         let verified = self.commit(&commit)?;
-        match (verified.stamp, verified.digest) {
+        match (verified.stamp, verified.digest()) {
             (Stamp::Verified, Some(digest)) => Ok(Stamped::Now { commit, digest, signed_again: signed.is_some() }),
             _ => Err(ChainError::failed("the stamped commit was not found right")),
         }

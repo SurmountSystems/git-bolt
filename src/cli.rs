@@ -4,6 +4,51 @@ use crate::help::{COMMANDS, EXIT_CODES, GONE};
 use git_bolt::error::BoltError;
 use std::ops::RangeInclusive;
 
+/// Whether a CLI option is a boolean flag, takes one value, or may be repeated.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Arity {
+    Flag,
+    One(&'static str),
+    Many(&'static str),
+}
+
+/// One CLI option declared in `help.rs` and parsed directly by [`Args::parse`].
+#[derive(Clone, Copy)]
+pub struct Opt {
+    pub name: &'static str,
+    pub arity: Arity,
+    pub help: &'static str,
+}
+
+impl Opt {
+    pub const fn flag(name: &'static str, help: &'static str) -> Self {
+        Self { name, arity: Arity::Flag, help }
+    }
+
+    pub const fn one(name: &'static str, value: &'static str, help: &'static str) -> Self {
+        Self { name, arity: Arity::One(value), help }
+    }
+
+    pub const fn many(name: &'static str, value: &'static str, help: &'static str) -> Self {
+        Self { name, arity: Arity::Many(value), help }
+    }
+
+    fn label(&self) -> String {
+        match self.arity {
+            Arity::Flag => self.name.to_owned(),
+            Arity::One(value) | Arity::Many(value) => format!("{} {value}", self.name),
+        }
+    }
+
+    const fn has_value(&self) -> bool {
+        !matches!(self.arity, Arity::Flag)
+    }
+
+    const fn repeatable(&self) -> bool {
+        matches!(self.arity, Arity::Many(_))
+    }
+}
+
 pub struct Command {
     /// One word, or two as in `verify tag`.
     pub name: &'static str,
@@ -12,8 +57,8 @@ pub struct Command {
     /// What can follow the name, on one line or on several.
     pub usage: &'static [&'static str],
     pub about: &'static str,
-    /// The options: with the name of its value if it has one, like `--policy <file>`, and what it does.
-    pub options: &'static [(&'static str, &'static str)],
+    /// The options of this command: each entry drives both `--help` rendering and CLI parsing.
+    pub options: &'static [Opt],
     /// What else there is to say.
     pub more: &'static str,
     /// How many arguments there can be besides the options.
@@ -28,19 +73,17 @@ impl Command {
     }
 
     fn help(&self) -> String {
-        let width = self.options.iter().map(|(option, _)| option.len()).max().unwrap_or(0) + 3;
+        let labels: Vec<String> = self.options.iter().map(Opt::label).collect();
+        let width = labels.iter().map(String::len).max().unwrap_or(0) + 3;
         let indent = format!("\n{}", " ".repeat(width));
-        let options: String = self.options.iter().map(|(option, what)| format!("{option:width$}{}\n", what.replace('\n', &indent))).collect();
+        let options: String = labels.iter().zip(self.options).map(|(label, opt)| format!("{label:width$}{}\n", opt.help.replace('\n', &indent))).collect();
         let parts = [self.usage(), format!("{}\n", self.about), options, format!("{}\n", self.more)];
         parts.into_iter().filter(|part| part.len() > 1).collect::<Vec<_>>().join("\n")
     }
 
-    /// The option with this name, whether it has a value, and whether it may repeat.
-    fn option(&self, name: &str) -> Option<(&'static str, bool, bool)> {
-        self.options.iter().find_map(|(option, what)| {
-            let (known, has_value) = option.split_once(' ').map_or((*option, false), |(k, _)| (k, true));
-            (known == name).then(|| (known, has_value, what.contains("Repeatable.") || what.contains("more than once")))
-        })
+    /// Look up an option declared on this command.
+    fn option(&self, name: &str) -> Option<&'static Opt> {
+        self.options.iter().find(|opt| opt.name == name)
     }
 }
 
@@ -69,7 +112,8 @@ impl Args {
                 args.operands.push(word.clone());
             } else {
                 let (name, value) = word.split_once('=').filter(|_| word.starts_with("--")).map_or((word.as_str(), None), |(name, value)| (name, Some(value)));
-                let (name, has_value, repeatable) = command.option(name).ok_or_else(|| format!("there is no option {name}"))?;
+                let opt = command.option(name).ok_or_else(|| format!("there is no option {name}"))?;
+                let (name, has_value, repeatable) = (opt.name, opt.has_value(), opt.repeatable());
                 let value = match (has_value, value) {
                     (false, None) => String::new(),
                     (false, Some(_)) => return Err(format!("{name} has no value")),
@@ -216,8 +260,13 @@ mod tests {
         for command in COMMANDS {
             let usage = command.usage.join(" ");
             let named: std::collections::BTreeSet<&str> = usage.split(['[', ']', '|', ' ']).filter(|word| word.starts_with('-')).collect();
-            let known = command.options.iter().map(|(option, _)| option.split(' ').next().unwrap()).collect();
+            let known: std::collections::BTreeSet<&str> = command.options.iter().map(|opt| opt.name).collect();
             assert_eq!(named, known, "{}", command.name);
+            for opt in command.options {
+                assert!(opt.name.starts_with('-') && !opt.name.contains(' '), "{} bad opt name {:?}", command.name, opt.name);
+                let mentions_repeat = opt.help.contains("Repeatable.") || opt.help.contains("more than once");
+                assert_eq!(opt.repeatable(), mentions_repeat, "{} option {} arity/help mismatch", command.name, opt.name);
+            }
             assert!(command.help().lines().all(|line| line.len() <= 110), "{} has a line that is too long", command.name);
         }
         assert!(overview().lines().all(|line| line.len() <= 110));

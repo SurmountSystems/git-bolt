@@ -18,14 +18,36 @@ use crate::tag::TagPath;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+/// Whether a verified commit's full history was present, or cut off at a shallow boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum History {
+    Complete(B3Digest),
+    Incomplete { missing: GitOid },
+}
+
 /// What is known of a commit that was verified with all of its history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Verified {
-    /// `None` where a part of the history is missing.
-    pub digest: Option<B3Digest>,
+    pub history: History,
     pub stamp: Stamp,
-    /// A commit in the history, or this one, whose parents are missing.
-    pub missing: Option<GitOid>,
+}
+
+impl Verified {
+    /// Complete history digest, or `None` when a part of the history is missing.
+    pub const fn digest(&self) -> Option<B3Digest> {
+        match self.history {
+            History::Complete(digest) => Some(digest),
+            History::Incomplete { .. } => None,
+        }
+    }
+
+    /// The first commit in history whose parents are missing, or `None` when complete.
+    pub const fn missing(&self) -> Option<GitOid> {
+        match self.history {
+            History::Complete(_) => None,
+            History::Incomplete { missing } => Some(missing),
+        }
+    }
 }
 
 /// All that can be said about a commit.
@@ -134,10 +156,10 @@ impl<'r> Verifier<'r> {
                 let (tree, _) = parse_commit(&raw, self.repo.object_format).map_err(ChainError::malformed)?;
                 Ok(tree_digest(self.repo, &tree, &mut self.cache)?.digest)
             }
-            (Format::B31, Scope::Commit) => {
-                let Verified { digest, missing, .. } = self.commit(commit)?;
-                digest.ok_or_else(|| ChainError::shallow(&missing.unwrap_or(*commit)))
-            }
+            (Format::B31, Scope::Commit) => match self.commit(commit)?.history {
+                History::Complete(digest) => Ok(digest),
+                History::Incomplete { missing } => Err(ChainError::shallow(&missing)),
+            },
             (format, Scope::Tree) => super::legacy::files(self.repo, commit, format, &mut self.cache),
             (format, Scope::Commit) => self.old.digest(self.repo, commit, format, &mut self.cache),
         }
@@ -259,9 +281,9 @@ impl Open {
             for id in &parents {
                 let known = cache.verified(id);
                 if missing.is_none() {
-                    missing = known.and_then(|parent| parent.missing);
+                    missing = known.and_then(|parent| parent.missing());
                 }
-                match known.and_then(|parent| parent.digest) {
+                match known.and_then(|parent| parent.digest()) {
                     Some(ref computed) => {
                         if let Some(stated) = record.and_then(|record| record.of_parent(id))
                             && stated != *computed
@@ -283,7 +305,12 @@ impl Open {
             Some(_) if digest.is_none() => Stamp::Partial,
             Some(_) => Stamp::Verified,
         };
-        Ok(Verified { digest, stamp, missing })
+        let history = match (digest, missing) {
+            (Some(digest), _) => History::Complete(digest),
+            (None, Some(missing)) => History::Incomplete { missing },
+            (None, None) => History::Incomplete { missing: oid },
+        };
+        Ok(Verified { history, stamp })
     }
 }
 

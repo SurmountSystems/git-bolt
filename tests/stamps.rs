@@ -314,7 +314,7 @@ fn where_the_history_ends_is_said_for_each_commit_by_itself() {
         let mut verifier = Verifier::new(&mut repo, true);
         for commit in order.into_iter().chain(order) {
             let verified = verifier.commit(&id(commit)).unwrap();
-            assert_eq!((verified.missing, verified.digest.is_some()), if commit == &merge { (Some(id(&cut)), false) } else { (None, true) });
+            assert_eq!((verified.missing(), verified.digest().is_some()), if commit == &merge { (Some(id(&cut)), false) } else { (None, true) });
         }
     }
 }

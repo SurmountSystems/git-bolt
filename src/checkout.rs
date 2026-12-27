@@ -96,7 +96,7 @@ pub fn verify_checkout(repo: &mut GitRepo, rev: &str, opts: &CheckoutOptions<'_>
             if opts.strict && report.verified.stamp != Stamp::Verified {
                 return Err(BoltError::policy(format!("commit {} has no complete stamp", report.commit.to_hex())));
             }
-            (report.verified.digest, report.verified.missing, report.files)
+            (report.verified.digest(), report.verified.missing(), report.files)
         }
         Scope::Tree => {
             peeled.check(&mut verifier, Scope::Tree)?;
