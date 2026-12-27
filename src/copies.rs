@@ -171,6 +171,33 @@ impl PackIndex {
     pub(crate) fn oids(&self) -> impl Iterator<Item = GitOid> + '_ {
         (0..self.len()).map(|n| self.oid(n))
     }
+
+    /// Binary-searches one fanout bucket in an already-validated v2 `.idx` file on disk.
+    /// Returns `None` on I/O failure (neither proving presence nor absence).
+    pub(crate) fn probe_file(file: &mut File, oid: &GitOid) -> Option<bool> {
+        let b = u64::from(oid.as_bytes()[0]);
+        let mut word = [0; 4];
+        let mut bound = |bucket: u64| {
+            file.seek(SeekFrom::Start(8 + 4 * bucket)).ok()?;
+            file.read_exact(&mut word).ok()?;
+            Some(u64::from(u32::from_be_bytes(word)))
+        };
+        let mut lo = if b == 0 { 0 } else { bound(b - 1)? };
+        let mut hi = bound(b)?;
+        let mut bytes = [0; 32];
+        let key = &mut bytes[..oid.as_bytes().len()];
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            file.seek(SeekFrom::Start(NAMES_AT as u64 + mid * key.len() as u64)).ok()?;
+            file.read_exact(key).ok()?;
+            match (*key).cmp(oid.as_bytes()) {
+                Ordering::Equal => return Some(true),
+                Ordering::Less => lo = mid + 1,
+                Ordering::Greater => hi = mid,
+            }
+        }
+        Some(false)
+    }
 }
 
 /// What Git reads objects from.
@@ -484,32 +511,12 @@ fn prepare_pack(path: &Path, pack_path: &Path, index: &PackIndex, oids: &BTreeSe
     let width = format.oid_len();
     let raw = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     let n = index.len();
-    let names_end = NAMES_AT.checked_add(n.checked_mul(width).ok_or("pack index overflow")?).ok_or("pack index overflow")?;
-    let crcs_at = names_end;
-    let offs_at = crcs_at.checked_add(n.checked_mul(4).ok_or("pack index overflow")?).ok_or("pack index overflow")?;
-    let large_at = offs_at.checked_add(n.checked_mul(4).ok_or("pack index overflow")?).ok_or("pack index overflow")?;
-    let trailer_at = raw
-        .len()
-        .checked_sub(2 * width)
-        .filter(|&end| large_at <= end && (end - large_at).is_multiple_of(8))
-        .ok_or_else(|| format!("{} has changed", path.display()))?;
-    if raw.get(NAMES_AT..names_end) != Some(index.names.as_slice()) {
+    let offsets = midx::PackOffsets::from_bytes(&raw, n, format, path)?;
+    if raw.get(NAMES_AT..offsets.crcs_at) != Some(index.names.as_slice()) {
         return Err(format!("{} has changed", path.display()));
     }
     let mut pack = File::open(pack_path).map_err(|e| format!("read {}: {e}", pack_path.display()))?;
-    let pack_offset = |off4: [u8; 4]| -> Result<u64, String> {
-        let v = u32::from_be_bytes(off4);
-        if v & 0x8000_0000 == 0 {
-            return Ok(u64::from(v));
-        }
-        let at = large_at.checked_add(((v & 0x7fff_ffff) as usize).checked_mul(8).ok_or("pack index overflow")?).ok_or("pack index overflow")?;
-        let end = at.checked_add(8).filter(|&end| end <= trailer_at).ok_or_else(|| format!("{} has an invalid offset", path.display()))?;
-        Ok(u64::from_be_bytes(raw[at..end].try_into().unwrap()))
-    };
-    let slot_offset = |slot: usize| -> Result<u64, String> {
-        let off4: [u8; 4] = raw[offs_at + slot * 4..offs_at + (slot + 1) * 4].try_into().unwrap();
-        pack_offset(off4)
-    };
+    let slot_offset = |slot: usize| -> Result<u64, String> { offsets.offset(slot).ok_or_else(|| format!("{} has an invalid offset", path.display())) };
 
     let check_graph =
         |start_off: u64, pack: &mut File, verified: &mut HashSet<u64>, resolve: &dyn Fn(&GitOid) -> Result<Vec<u64>, String>| -> Result<(), String> {
@@ -570,9 +577,9 @@ fn prepare_pack(path: &Path, pack_path: &Path, index: &PackIndex, oids: &BTreeSe
     let mut rows: Vec<(GitOid, [u8; 4], [u8; 4], u64)> = Vec::with_capacity(n);
     for i in 0..n {
         let oid = GitOid::from_bytes(&raw[NAMES_AT + i * width..NAMES_AT + (i + 1) * width], format).expect("width matches");
-        let crc: [u8; 4] = raw[crcs_at + i * 4..crcs_at + (i + 1) * 4].try_into().unwrap();
-        let off4: [u8; 4] = raw[offs_at + i * 4..offs_at + (i + 1) * 4].try_into().unwrap();
-        rows.push((oid, crc, off4, pack_offset(off4)?));
+        let crc: [u8; 4] = raw[offsets.crcs_at + i * 4..offsets.crcs_at + (i + 1) * 4].try_into().unwrap();
+        let off4: [u8; 4] = raw[offsets.offs_at + i * 4..offsets.offs_at + (i + 1) * 4].try_into().unwrap();
+        rows.push((oid, crc, off4, slot_offset(i)?));
     }
 
     let mut next_id = 1u64;
@@ -666,7 +673,7 @@ fn prepare_pack(path: &Path, pack_path: &Path, index: &PackIndex, oids: &BTreeSe
     rows.iter().for_each(|r| out.extend_from_slice(r.0.as_bytes()));
     rows.iter().for_each(|r| out.extend_from_slice(&r.1));
     rows.iter().for_each(|r| out.extend_from_slice(&r.2));
-    out.extend_from_slice(&raw[large_at..]);
+    out.extend_from_slice(&raw[offsets.large_at..]);
     Ok(PreparedPack { rewritten: Some(out), aliases, bad, orig_cyclic })
 }
 

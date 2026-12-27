@@ -35,10 +35,12 @@ impl Command {
         parts.into_iter().filter(|part| part.len() > 1).collect::<Vec<_>>().join("\n")
     }
 
-    /// The option with this name, and whether it has a value.
-    fn option(&self, name: &str) -> Option<(&'static str, bool)> {
-        let names = self.options.iter().map(|(option, _)| option.split_once(' ').map_or((*option, false), |(name, _)| (name, true)));
-        names.into_iter().find(|(known, _)| *known == name)
+    /// The option with this name, whether it has a value, and whether it may repeat.
+    fn option(&self, name: &str) -> Option<(&'static str, bool, bool)> {
+        self.options.iter().find_map(|(option, what)| {
+            let (known, has_value) = option.split_once(' ').map_or((*option, false), |(k, _)| (k, true));
+            (known == name).then(|| (known, has_value, what.contains("Repeatable.") || what.contains("more than once")))
+        })
     }
 }
 
@@ -56,8 +58,6 @@ fn is_help(word: &str) -> bool {
 impl Args {
     /// `None` if the help is wanted. The value of an option can look like that too.
     fn parse(command: &'static Command, words: &[String]) -> Result<Option<Self>, String> {
-        // Only these can be there more than once.
-        const REPEATED: [&str; 2] = ["--expect", "--map"];
         let mut args = Self { command, options: Vec::new(), operands: Vec::new() };
         let mut words = words.iter();
         while let Some(word) = words.next() {
@@ -69,7 +69,7 @@ impl Args {
                 args.operands.push(word.clone());
             } else {
                 let (name, value) = word.split_once('=').filter(|_| word.starts_with("--")).map_or((word.as_str(), None), |(name, value)| (name, Some(value)));
-                let (name, has_value) = command.option(name).ok_or_else(|| format!("there is no option {name}"))?;
+                let (name, has_value, repeatable) = command.option(name).ok_or_else(|| format!("there is no option {name}"))?;
                 let value = match (has_value, value) {
                     (false, None) => String::new(),
                     (false, Some(_)) => return Err(format!("{name} has no value")),
@@ -81,7 +81,7 @@ impl Args {
                         .ok_or_else(|| format!("{name} needs a value"))?
                         .clone(),
                 };
-                if has_value && args.has(name) && !REPEATED.contains(&name) {
+                if has_value && args.has(name) && !repeatable {
                     return Err(format!("{name} is there twice"));
                 }
                 args.options.push((name, value));

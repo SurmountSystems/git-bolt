@@ -11,7 +11,7 @@ use crate::fsutil::{Durable, create_dir_like, read_regular_file, write_whole};
 use crate::git::{GitOid, GitRepo, ObjectFormat};
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -93,33 +93,6 @@ fn only_prior_ticks_on_the_same_device_can_skip_file_bytes() {
         let win_old = FileFingerprint { dev: 1u64 << 63, ino: 0, size: 6, mtime_sec: 7, mtime_nsec: 0, ctime_sec: 7, ctime_nsec: 0 };
         assert!(!cutoff.stable(win_old), "windows lacks ChangeTime/inode identity and must always check bytes");
     }
-}
-
-// Check one bucket in an unchanged, previously validated pack index. A
-// short read is neither a proof of absence nor a proof of membership.
-fn pack_contains(file: &mut File, oid: &GitOid) -> Option<bool> {
-    let b = u64::from(oid.as_bytes()[0]);
-    let mut word = [0; 4];
-    let mut bound = |bucket: u64| {
-        file.seek(SeekFrom::Start(8 + 4 * bucket)).ok()?;
-        file.read_exact(&mut word).ok()?;
-        Some(u64::from(u32::from_be_bytes(word)))
-    };
-    let mut lo = if b == 0 { 0 } else { bound(b - 1)? };
-    let mut hi = bound(b)?;
-    let mut bytes = [0; 32];
-    let key = &mut bytes[..oid.as_bytes().len()];
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2;
-        file.seek(SeekFrom::Start(1032 + mid * key.len() as u64)).ok()?;
-        file.read_exact(key).ok()?;
-        match (*key).cmp(oid.as_bytes()) {
-            std::cmp::Ordering::Equal => return Some(true),
-            std::cmp::Ordering::Less => lo = mid + 1,
-            std::cmp::Ordering::Greater => hi = mid,
-        }
-    }
-    Some(false)
 }
 
 /// Git may freshen an object or pack. Compare the bytes, never just the
@@ -397,7 +370,7 @@ impl Sources {
                     for n in old_packs {
                         let mut index = File::open(index_path(common, &files.packs[n])).ok()?;
                         for &(store, oid) in &additions {
-                            if pack_contains(&mut index, &oid)? {
+                            if crate::copies::PackIndex::probe_file(&mut index, &oid)? {
                                 copies.add(store, oid);
                                 copies.add(n + 1, oid);
                             }
@@ -427,7 +400,7 @@ impl Sources {
             *probes += seal.packs.len();
             if *probes <= MAX_SPARSE_PROBES {
                 for id in seal.pack_ids() {
-                    if pack_contains(&mut File::open(index_path(common, &id)).ok()?, oid)? {
+                    if crate::copies::PackIndex::probe_file(&mut File::open(index_path(common, &id)).ok()?, oid)? {
                         return Some(());
                     }
                 }

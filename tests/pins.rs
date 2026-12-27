@@ -675,6 +675,19 @@ fn self_hosted_repo_pins_work_with_zero_github() {
     let consumer2 = sandbox.repo("consumer-file-url");
     consumer2.bolt(&["lock", "--pin", &format!("{file_url}@{commit}")]).ok();
     assert_has(&consumer2.bolt(&["verify", "pins"]).ok(), &[&format!("  OK {file_url}@{commit} (lockfile, tree ")]);
+
+    // Verify repeatable `--pin` (multiple explicit pins in a single `git bolt lock` invocation).
+    let dep2 = sandbox.repo("self-hosted-lib2");
+    let commit2 = dep2.commit("lib2.rs", "pub fn two() -> u32 { 2 }\n");
+    let file_url2 = format!("file://{}{}", if cfg!(windows) { "/" } else { "" }, dep2.display().to_string().replace('\\', "/"));
+    let consumer3 = sandbox.repo("consumer-multi-pin");
+    consumer3.bolt(&["lock", "--pin", &format!("{file_url}@{commit}"), "--pin", &format!("{file_url2}@{commit2}")]).ok();
+    let multi_lock = fs::read_to_string(consumer3.join(".bolt/pins.lock")).unwrap();
+    let tree1 = dep.digest_as(&commit, Scope::Tree, Format::B31);
+    let tree2 = dep2.digest_as(&commit2, Scope::Tree, Format::B31);
+    assert!(multi_lock.contains(&format!("{file_url}\t{commit}\ttree\t{tree1}\n")));
+    assert!(multi_lock.contains(&format!("{file_url2}\t{commit2}\ttree\t{tree2}\n")));
+    assert_has(&consumer3.bolt(&["verify", "pins"]).ok(), &["OK, 2 pinned actions in 0 files"]);
 }
 
 /// Evil-GitHub litmus test: moving a pinned repository from GitHub to another forge changes ONLY

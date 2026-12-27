@@ -12,28 +12,36 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The pack offsets table from one v2 `.idx` file, loaded only when a MIDX references that pack.
-struct PackOffsets {
+/// The pack offsets table from one v2 `.idx` file, loaded only when a MIDX or delta check needs it.
+pub(super) struct PackOffsets {
     n: usize,
+    pub(super) crcs_at: usize,
+    pub(super) offs_at: usize,
+    pub(super) large_at: usize,
     off4: Vec<u8>,
     off8: Vec<u8>,
 }
 
 impl PackOffsets {
-    fn read(path: &Path, expected_len: usize, format: ObjectFormat) -> Result<Self, String> {
+    pub(super) fn from_bytes(raw: &[u8], expected_len: usize, format: ObjectFormat, path: &Path) -> Result<Self, String> {
         let width = format.oid_len();
-        let raw = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-        let off4_at = NAMES_AT.checked_add(expected_len.checked_mul(width + 4).ok_or("pack index overflow")?).ok_or("pack index overflow")?;
-        let off8_at = off4_at.checked_add(expected_len.checked_mul(4).ok_or("pack index overflow")?).ok_or("pack index overflow")?;
+        let crcs_at = NAMES_AT.checked_add(expected_len.checked_mul(width).ok_or("pack index overflow")?).ok_or("pack index overflow")?;
+        let offs_at = crcs_at.checked_add(expected_len.checked_mul(4).ok_or("pack index overflow")?).ok_or("pack index overflow")?;
+        let large_at = offs_at.checked_add(expected_len.checked_mul(4).ok_or("pack index overflow")?).ok_or("pack index overflow")?;
         let trailer_at = raw
             .len()
             .checked_sub(2 * width)
-            .filter(|&end| off8_at <= end && (end - off8_at).is_multiple_of(8))
+            .filter(|&end| large_at <= end && (end - large_at).is_multiple_of(8))
             .ok_or_else(|| format!("{} has changed", path.display()))?;
-        Ok(Self { n: expected_len, off4: raw[off4_at..off8_at].to_vec(), off8: raw[off8_at..trailer_at].to_vec() })
+        Ok(Self { n: expected_len, crcs_at, offs_at, large_at, off4: raw[offs_at..large_at].to_vec(), off8: raw[large_at..trailer_at].to_vec() })
     }
 
-    fn offset(&self, slot: usize) -> Option<u64> {
+    pub(super) fn read(path: &Path, expected_len: usize, format: ObjectFormat) -> Result<Self, String> {
+        let raw = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        Self::from_bytes(&raw, expected_len, format, path)
+    }
+
+    pub(super) fn offset(&self, slot: usize) -> Option<u64> {
         if slot >= self.n {
             return None;
         }

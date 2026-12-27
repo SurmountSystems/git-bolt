@@ -209,6 +209,42 @@ pub struct Report {
     pub not_here: Vec<String>,
 }
 
+/// Shared transitive BFS walker for both [`verify_pins`] and [`lock_pins_with`].
+///
+/// Guarantees by construction that locking and verification walk the exact same transitive
+/// GitHub Actions graph (`depth <= MAX_TRANSITIVE_DEPTH`, identical deduplication of
+/// `(repo, oid, subpath)` targets, and identical `$GITHUB_WORKSPACE` local action scanning).
+fn walk_pin_waves(
+    mut wave: Pins,
+    stop_on_error: bool,
+    evidence: Option<&Evidence>,
+    mut attempted: Option<&mut BTreeSet<(String, GitOid)>>,
+    errors: &mut Vec<BoltError>,
+    mut on_verified: impl FnMut(&Pin, Verified, usize, &mut Problems, &mut Pins, &mut BTreeSet<PathBuf>, &mut Vec<BoltError>),
+) {
+    let mut seen_checkout_locals: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut depth = 0;
+    while !wave.is_empty() {
+        let mut next_problems = Problems::default();
+        let mut next_wave = Pins::new();
+        for (pin, result) in verify_all(&wave, evidence) {
+            if let Some(seen) = attempted.as_deref_mut() {
+                seen.insert((pin.repo.clone(), pin.oid));
+            }
+            match result {
+                Ok(verified) => on_verified(pin, verified, depth + 1, &mut next_problems, &mut next_wave, &mut seen_checkout_locals, errors),
+                Err(e) => errors.push(e),
+            }
+        }
+        errors.extend(next_problems.into_errors());
+        if stop_on_error && !errors.is_empty() {
+            break;
+        }
+        wave = next_wave;
+        depth += 1;
+    }
+}
+
 /// Verifies every action that the workflows of a checkout use (including actions invoked transitively
 /// inside fetched remote composite actions and reusable workflows), and every row of the lockfile.
 pub fn verify_pins(checkout: &Path, policy: &Policy, lockfile: &Lockfile, remotes: &Remotes, evidence: Option<&Evidence>) -> Result<Report, BoltError> {
@@ -218,7 +254,6 @@ pub fn verify_pins(checkout: &Path, policy: &Policy, lockfile: &Lockfile, remote
     let mut verified_by: BTreeMap<(String, GitOid), Vec<String>> = BTreeMap::new();
     let mut attempted_pins: BTreeSet<(String, GitOid)> = BTreeSet::new();
     let mut scanned_targets: BTreeSet<(String, GitOid, Option<String>)> = BTreeSet::new();
-    let mut seen_checkout_locals: BTreeSet<PathBuf> = BTreeSet::new();
 
     let mut queue_actions = |actions: Vec<Action>, depth: usize, problems: &mut Problems, wave: &mut Pins, report: &mut Report| {
         for action in actions {
@@ -268,31 +303,24 @@ pub fn verify_pins(checkout: &Path, policy: &Policy, lockfile: &Lockfile, remote
     queue_actions(used.actions, 0, &mut problems, &mut wave, &mut report);
     errors.extend(problems.into_errors());
 
-    let mut depth = 0;
-    while !wave.is_empty() {
-        let mut next_problems = Problems::default();
-        let mut next_wave = Pins::new();
-        for (pin, result) in verify_all(&wave, evidence) {
-            attempted_pins.insert((pin.repo.clone(), pin.oid));
-            match result {
-                Ok(verified) => {
-                    verified_by.entry((pin.repo.clone(), pin.oid)).or_insert(verified.by);
-                    queue_actions(verified.uses.actions, depth + 1, &mut next_problems, &mut next_wave, &mut report);
-                    match scan_checkout_locals(checkout, &verified.uses.caller_locals, &mut seen_checkout_locals) {
-                        Ok(local_used) => {
-                            report.not_here.extend(local_used.not_here);
-                            queue_actions(local_used.actions, depth + 1, &mut next_problems, &mut next_wave, &mut report);
-                        }
-                        Err(why) => errors.push(BoltError::policy(why)),
-                    }
+    walk_pin_waves(
+        wave,
+        false,
+        evidence,
+        Some(&mut attempted_pins),
+        &mut errors,
+        |pin, verified, next_depth, next_problems, next_wave, seen_locals, errors| {
+            verified_by.entry((pin.repo.clone(), pin.oid)).or_insert(verified.by);
+            queue_actions(verified.uses.actions, next_depth, next_problems, next_wave, &mut report);
+            match scan_checkout_locals(checkout, &verified.uses.caller_locals, seen_locals) {
+                Ok(local_used) => {
+                    report.not_here.extend(local_used.not_here);
+                    queue_actions(local_used.actions, next_depth, next_problems, next_wave, &mut report);
                 }
-                Err(e) => errors.push(e),
+                Err(why) => errors.push(BoltError::policy(why)),
             }
-        }
-        errors.extend(next_problems.into_errors());
-        wave = next_wave;
-        depth += 1;
-    }
+        },
+    );
 
     // Verify any remaining lockfile rows not reached by workflow actions (e.g., Cargo Git deps,
     // submodules, or unreferenced lockfile entries) without scanning them for `action.yml`.
@@ -373,7 +401,6 @@ pub fn lock_pins_with(
     let mut wave = Pins::new();
     let mut managed_repos = BTreeSet::new();
     let mut scanned_targets: BTreeSet<(String, GitOid, Option<String>)> = BTreeSet::new();
-    let mut seen_checkout_locals: BTreeSet<PathBuf> = BTreeSet::new();
     let schedule_pin = |wave: &mut Pins, repo: &str, oid: GitOid, base_scope: Scope, place: String, subpath: Option<Option<String>>| {
         let rows = old.range((repo.to_owned(), GitOid::Sha1([0; 20]))..).take_while(|((r, _), _)| r == repo);
         let before = rows.map(|(_, row)| row.scope).max();
@@ -439,33 +466,17 @@ pub fn lock_pins_with(
 
     let mut errors = problems.into_errors();
     let mut rows = Lockfile::new();
-    let mut depth = 0;
     if errors.is_empty() {
-        while !wave.is_empty() {
-            let mut next_problems = Problems::default();
-            let mut next_wave = Pins::new();
-            for (pin, result) in verify_all(&wave, evidence) {
-                match result {
-                    Ok(Verified { digest, uses, .. }) => {
-                        if let Some((scope, digest)) = pin.wanted.zip(digest) {
-                            rows.entry((pin.repo.clone(), pin.oid)).or_insert(Row { scope, digest });
-                        }
-                        queue_actions(uses.actions, depth + 1, &mut next_problems, &mut next_wave, &mut managed_repos);
-                        match scan_checkout_locals(checkout, &uses.caller_locals, &mut seen_checkout_locals) {
-                            Ok(local_used) => queue_actions(local_used.actions, depth + 1, &mut next_problems, &mut next_wave, &mut managed_repos),
-                            Err(why) => errors.push(BoltError::policy(why)),
-                        }
-                    }
-                    Err(e) => errors.push(e),
-                }
+        walk_pin_waves(wave, true, evidence, None, &mut errors, |pin, verified, next_depth, next_problems, next_wave, seen_locals, errors| {
+            if let Some((scope, digest)) = pin.wanted.zip(verified.digest) {
+                rows.entry((pin.repo.clone(), pin.oid)).or_insert(Row { scope, digest });
             }
-            errors.extend(next_problems.into_errors());
-            if !errors.is_empty() {
-                break;
+            queue_actions(verified.uses.actions, next_depth, next_problems, next_wave, &mut managed_repos);
+            match scan_checkout_locals(checkout, &verified.uses.caller_locals, seen_locals) {
+                Ok(local_used) => queue_actions(local_used.actions, next_depth, next_problems, next_wave, &mut managed_repos),
+                Err(why) => errors.push(BoltError::policy(why)),
             }
-            wave = next_wave;
-            depth += 1;
-        }
+        });
     }
 
     // Preserve & verify every existing non-workflow row (Cargo, submodules, self-hosted pins)
