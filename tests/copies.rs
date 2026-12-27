@@ -328,3 +328,67 @@ fn dotfile_packs_uppercase_loose_midx_and_fetch_head_cannot_bypass_detection() {
     fs::write(midx.join(".git/objects/pack/orphan.pack"), b"PACK").unwrap();
     assert_has(&midx.bolt(&["verify"]).fails(1), &["has no .idx file"]);
 }
+
+/// Build a minimal syntactically valid MIDX v1 layer with an empty OIDF (0 objects)
+/// and caller-supplied `num_packs` header count.
+fn minimal_midx_v1(num_packs: u32, pnam: Option<&[u8]>) -> Vec<u8> {
+    let mut chunks: Vec<([u8; 4], Vec<u8>)> = Vec::new();
+    if let Some(p) = pnam {
+        chunks.push((*b"PNAM", p.to_vec()));
+    }
+    chunks.push((*b"OIDF", vec![0u8; 1024]));
+    let mut out = Vec::new();
+    out.extend_from_slice(b"MIDX");
+    out.push(1);
+    out.push(1); // SHA-1
+    out.push(chunks.len() as u8);
+    out.push(0);
+    out.extend_from_slice(&num_packs.to_be_bytes());
+    let mut off = (12 + (chunks.len() + 1) * 12) as u64;
+    for (id, data) in &chunks {
+        out.extend_from_slice(id);
+        out.extend_from_slice(&off.to_be_bytes());
+        off += data.len() as u64;
+    }
+    out.extend_from_slice(&[0u8; 4]);
+    out.extend_from_slice(&off.to_be_bytes());
+    for (_, data) in &chunks {
+        out.extend_from_slice(data);
+    }
+    out.extend_from_slice(&[0u8; 20]);
+    out
+}
+
+/// Crafted `multi-pack-index` headers with `num_packs = u32::MAX` must return a clean error
+/// (exit 1) without OOM-aborting, and `multi-pack-index-chain` must reject path traversal and
+/// non-hex entries before opening any layer file.
+#[test]
+fn crafted_midx_huge_pack_count_and_chain_traversal_fail_closed() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("midx-crafted");
+    repo.commit("a.txt", "hello\n");
+    let pack_dir = repo.join(".git/objects/pack");
+    fs::create_dir_all(&pack_dir).unwrap();
+
+    // 1. Forged `num_packs = u32::MAX` (missing PNAM and tiny PNAM) fails cleanly with exit 1.
+    let midx_path = pack_dir.join("multi-pack-index");
+    for (pnam, want) in [(None, "missing PNAM chunk"), (Some(&b"a\0"[..]), "truncated PNAM chunk")] {
+        fs::write(&midx_path, minimal_midx_v1(u32::MAX, pnam)).unwrap();
+        assert_has(&repo.bolt(&["verify"]).fails(1), &[want]);
+    }
+    fs::remove_file(&midx_path).unwrap();
+
+    // 2. Crafted `multi-pack-index-chain` attempting `..` traversal to a valid empty MIDX outside
+    //    `multi-pack-index.d/` is rejected before reading the target file.
+    let chain_dir = pack_dir.join("multi-pack-index.d");
+    fs::create_dir_all(chain_dir.join("multi-pack-index-..")).unwrap();
+    fs::write(pack_dir.join("escaped.midx"), minimal_midx_v1(0, None)).unwrap();
+    fs::write(chain_dir.join("multi-pack-index-chain"), "../..//../escaped\n").unwrap();
+    assert_has(&repo.bolt(&["verify"]).fails(1), &["invalid multi-pack-index-chain entry"]);
+
+    // Non-canonical hex (short, uppercase, wrong hash width for SHA-1) also fails closed.
+    for bad in ["deadbeef", &"A".repeat(40), &"0".repeat(64)] {
+        fs::write(chain_dir.join("multi-pack-index-chain"), format!("{bad}\n")).unwrap();
+        assert_has(&repo.bolt(&["verify"]).fails(1), &["invalid multi-pack-index-chain entry"]);
+    }
+}

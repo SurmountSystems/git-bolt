@@ -80,11 +80,19 @@ pub(crate) fn verify_midx(pack_dir: &Path, packs: &[(PathBuf, &PackIndex)], form
         let chain_file = chain_dir.join("multi-pack-index-chain");
         let text = fs::read_to_string(&chain_file).map_err(|e| format!("read {}: {e}", chain_file.display()))?;
         for line in text.lines().filter(|l| !l.is_empty()) {
+            if !is_chain_hash(line, format) {
+                return Err(format!("{}: invalid multi-pack-index-chain entry {line:?}", chain_file.display()));
+            }
             let layer = chain_dir.join(format!("multi-pack-index-{line}.midx"));
             check_layer(&layer, format, &by_name, &mut offsets)?;
         }
     }
     Ok(())
+}
+
+/// Each line in `multi-pack-index-chain` is a canonical lowercase object-format hex checksum.
+fn is_chain_hash(line: &str, format: ObjectFormat) -> bool {
+    line.len() == format.oid_len() * 2 && line.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn check_layer(
@@ -136,9 +144,14 @@ fn check_layer(
     }
 
     // Parse PNAM: `num_packs` NUL-terminated filenames belonging to this layer (0-indexed in OOFF).
-    let mut layer_packs = Vec::with_capacity(num_packs);
+    let mut layer_packs = Vec::new();
     if num_packs > 0 {
         let pnam = chunks.get(b"PNAM").ok_or_else(|| bad("missing PNAM chunk"))?;
+        // Each valid pack entry is at least one non-NUL byte plus its NUL terminator.
+        if num_packs > pnam.len() / 2 {
+            return Err(bad("truncated PNAM chunk"));
+        }
+        layer_packs.reserve_exact(num_packs);
         let mut rest = *pnam;
         for _ in 0..num_packs {
             let nul = rest.iter().position(|&b| b == 0).ok_or_else(|| bad("truncated PNAM chunk"))?;
@@ -225,5 +238,91 @@ fn os_from_bytes(bytes: &[u8]) -> Option<OsString> {
     #[cfg(not(unix))]
     {
         std::str::from_utf8(bytes).ok().map(OsString::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_temp_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("git-bolt-midx-{tag}-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Build a minimal syntactically valid MIDX v1 layer with an empty OIDF (0 objects)
+    /// and caller-supplied `num_packs` header count.
+    fn minimal_midx(format: ObjectFormat, num_packs: u32, pnam: Option<&[u8]>) -> Vec<u8> {
+        let hash_id = if format == ObjectFormat::Sha1 { 1u8 } else { 2u8 };
+        let mut chunks: Vec<([u8; 4], Vec<u8>)> = Vec::new();
+        if let Some(p) = pnam {
+            chunks.push((*b"PNAM", p.to_vec()));
+        }
+        chunks.push((*b"OIDF", vec![0u8; 1024]));
+        let mut out = Vec::new();
+        out.extend_from_slice(b"MIDX");
+        out.push(1); // version
+        out.push(hash_id);
+        out.push(chunks.len() as u8);
+        out.push(0); // base layers
+        out.extend_from_slice(&num_packs.to_be_bytes());
+        let mut off = (12 + (chunks.len() + 1) * 12) as u64;
+        for (id, data) in &chunks {
+            out.extend_from_slice(id);
+            out.extend_from_slice(&off.to_be_bytes());
+            off += data.len() as u64;
+        }
+        out.extend_from_slice(&[0u8; 4]);
+        out.extend_from_slice(&off.to_be_bytes());
+        for (_, data) in &chunks {
+            out.extend_from_slice(data);
+        }
+        out.extend_from_slice(&vec![0u8; format.oid_len()]); // trailing checksum
+        out
+    }
+
+    #[test]
+    fn crafted_midx_huge_num_packs_returns_err_without_oom() {
+        let dir = unique_temp_dir("huge-packs");
+        let midx_path = dir.join("multi-pack-index");
+        // Both missing-PNAM and tiny-PNAM variants with num_packs = u32::MAX must fail cleanly
+        // without attempting a ~103 GiB Vec::with_capacity allocation.
+        for (pnam, want) in [(None, "missing PNAM chunk"), (Some(&b"a\0"[..]), "truncated PNAM chunk")] {
+            fs::write(&midx_path, minimal_midx(ObjectFormat::Sha1, u32::MAX, pnam)).unwrap();
+            let err = verify_midx(&dir, &[], ObjectFormat::Sha1).unwrap_err();
+            assert!(err.contains(want), "expected {want:?}, got: {err}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn midx_chain_rejects_path_traversal_and_non_hex_entries() {
+        let dir = unique_temp_dir("chain-traversal");
+        let pack_dir = dir.join("pack");
+        let chain_dir = pack_dir.join("multi-pack-index.d");
+        fs::create_dir_all(&chain_dir).unwrap();
+        // Place a valid empty MIDX outside `multi-pack-index.d/` at the exact traversal target so
+        // an unvalidated `chain_dir.join(format!("multi-pack-index-{line}.midx"))` would follow
+        // `..` and return `Ok(())`.
+        let escaped = dir.join("escaped.midx");
+        fs::write(&escaped, minimal_midx(ObjectFormat::Sha1, 0, None)).unwrap();
+        let traversal = "../".repeat(2) + "escaped";
+        // Notice: `multi-pack-index-../../escaped.midx` resolves inside `dir` when the prefix is a
+        // sibling directory, so also create that dummy directory to make traversal resolvable.
+        fs::create_dir_all(chain_dir.join("multi-pack-index-..")).unwrap();
+        fs::write(chain_dir.join("multi-pack-index-chain"), format!("../{traversal}\n")).unwrap();
+        let err = verify_midx(&pack_dir, &[], ObjectFormat::Sha1).unwrap_err();
+        assert!(err.contains("invalid multi-pack-index-chain entry"), "got: {err}");
+
+        // Valid-looking non-lowercase / wrong-length entries are also rejected.
+        for bad_entry in ["deadbeef", &"A".repeat(40), &"0".repeat(64)] {
+            fs::write(chain_dir.join("multi-pack-index-chain"), format!("{bad_entry}\n")).unwrap();
+            let err = verify_midx(&pack_dir, &[], ObjectFormat::Sha1).unwrap_err();
+            assert!(err.contains("invalid multi-pack-index-chain entry"), "entry {bad_entry:?} gave: {err}");
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }
