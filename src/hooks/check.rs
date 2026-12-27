@@ -8,7 +8,7 @@ use crate::tag::{By, Peeled, Stated, peel};
 use crate::text::{count, json_string, sanitize_for_tty};
 
 /// Follows a revision to a commit.
-fn resolve(verifier: &mut Verifier<'_>, rev: &str) -> Result<Peeled, BoltError> {
+pub(crate) fn resolve(verifier: &mut Verifier<'_>, rev: &str) -> Result<Peeled, BoltError> {
     let name = verifier.repo.resolve_full_refname(rev).map_err(BoltError::policy)?.unwrap_or_else(|| rev.to_owned());
     let oid = verifier.repo.rev_parse(rev).map_err(BoltError::policy)?;
     let peeled = peel(verifier, &name, &oid)?;
@@ -25,16 +25,21 @@ pub struct Checked {
     stated: Vec<Stated>,
 }
 
+/// Verifies a peeled commit with an existing [`Verifier`], comparing every stated and `expected` digest.
+pub(crate) fn check_peeled_commit(verifier: &mut Verifier<'_>, peeled: Peeled, expected: &[Digest]) -> Result<Checked, BoltError> {
+    let report = verifier.report(&peeled.oid)?;
+    let mut stated = peeled.stated;
+    stated.extend(expected.iter().map(|&digest| Stated { by: By::User, scope: Scope::Commit, digest, covered: false }));
+    stated.iter().try_for_each(|stated| stated.check(verifier, &peeled.oid))?;
+    Ok(Checked { report, stated })
+}
+
 /// Verifies a commit with its history, everything that is stated about it on the way from `rev`, and
 /// that it has the `expected` digests.
 pub fn check_revision(repo: &mut GitRepo, rev: &str, expected: &[Digest], allow_shallow: bool) -> Result<Checked, BoltError> {
     let mut verifier = Verifier::new(repo, allow_shallow);
     let peeled = resolve(&mut verifier, rev)?;
-    let report = verifier.report(&peeled.oid)?;
-    let mut stated = peeled.stated;
-    stated.extend(expected.iter().map(|&digest| Stated { by: By::User, scope: Scope::Commit, digest, covered: false }));
-    stated.iter().try_for_each(|stated| stated.check(&mut verifier, &peeled.oid))?;
-    Ok(Checked { report, stated })
+    check_peeled_commit(&mut verifier, peeled, expected)
 }
 
 /// The digest of the commit that `rev` leads to, or of its files. What is stated about these on the

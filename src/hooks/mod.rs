@@ -7,7 +7,7 @@
 //! - `doctor`: `git bolt doctor` and `git bolt status`
 //! - `check`: `git bolt check` and `git bolt id`
 
-mod check;
+pub(crate) mod check;
 mod doctor;
 mod events;
 mod fetch;

@@ -135,8 +135,9 @@ impl PinFiles {
 pub fn verify(args: &Args) -> Done {
     let mut repo = open()?;
     // Whatever cannot be read is reported before the long part.
-    let has_checkout = repo.work_tree().is_some();
-    let pin_files = match repo.work_tree() {
+    let work_tree = repo.work_tree();
+    let has_checkout = work_tree.is_some();
+    let pin_files = match work_tree {
         Some(checkout) if !args.has("--skip-pins") => Some(PinFiles::read(checkout, None)?).filter(|files| files.policy.is_some() || files.lockfile.is_some()),
         _ => None,
     };
@@ -245,7 +246,7 @@ pub fn lock(args: &Args) -> Done {
     let (is_new, old, policy) = (lockfile.is_none(), lockfile.unwrap_or_default(), policy.unwrap_or_default());
     let evidence = open().ok().map(|repo| Evidence::of(&repo));
     let options = pins::LockOptions { whole_history: args.has("--full-history"), prune: args.has("--prune"), extra };
-    let rows = pins::lock_pins_with(&checkout, &policy, &old, &options, &remotes, evidence.as_ref())?;
+    let rows = pins::lock_pins(&checkout, &policy, &old, &options, &remotes, evidence.as_ref())?;
     let written = rows.iter().filter(|(key, row)| old.get(*key) != Some(*row)).count();
     let removed = old.keys().filter(|key| !rows.contains_key(*key)).count();
     let (path, is_same) = (lockfile_path.display(), written + removed == 0 && !is_new && !is_legacy_header);

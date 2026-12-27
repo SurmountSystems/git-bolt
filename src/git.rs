@@ -745,8 +745,28 @@ impl GitRepo {
         }
     }
 
-    fn begin_batch(&mut self, verb: &str, oid: &GitOid) -> Result<(BatchProc, ObjKind, u64), StoreError> {
-        self.begin_batch_with(verb, oid, true)
+    fn object_info_with(&mut self, oid: &GitOid, check_unequal: bool) -> Result<(ObjKind, u64), StoreError> {
+        let (proc, kind, size) = self.begin_batch_with("info", oid, check_unequal)?;
+        self.batch = Some(proc);
+        Ok((kind, size))
+    }
+
+    fn stream_object_with<T, E>(
+        &mut self,
+        oid: &GitOid,
+        check_unequal: bool,
+        map_store: impl Fn(StoreError) -> E,
+        consumer: impl FnOnce(ObjKind, u64, &mut dyn Read) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let (mut proc, kind, size) = self.begin_batch_with("contents", oid, check_unequal).map_err(&map_store)?;
+        let mut limited = proc.stdout.by_ref().take(size);
+        let val = consumer(kind, size, &mut limited)?;
+        if limited.limit() != 0 {
+            return Err(map_store(StoreError::failed("cat-file stream left unread bytes")));
+        }
+        proc.read_trailing_lf().map_err(&map_store)?;
+        self.batch = Some(proc);
+        Ok(val)
     }
 
     /// Streams one object for evidence saving without failing on an unrelated unequal object elsewhere in the
@@ -757,54 +777,44 @@ impl GitRepo {
         map_store: impl Fn(StoreError) -> E,
         consumer: impl FnOnce(ObjKind, u64, &mut dyn Read) -> Result<T, E>,
     ) -> Result<T, E> {
-        let (mut proc, kind, size) = self.begin_batch_with("contents", oid, false).map_err(&map_store)?;
-        let mut limited = proc.stdout.by_ref().take(size);
-        let val = consumer(kind, size, &mut limited)?;
-        if limited.limit() != 0 {
-            return Err(map_store(StoreError::failed("cat-file stream left unread bytes")));
-        }
-        proc.read_trailing_lf().map_err(&map_store)?;
-        self.batch = Some(proc);
-        Ok(val)
+        self.stream_object_with(oid, false, map_store, consumer)
     }
 
     /// Query `(ObjKind, byte_len)` for `oid` without checking unrelated unequal objects (for `Evidence::find`).
     pub(crate) fn object_info_for_evidence(&mut self, oid: &GitOid) -> Result<(ObjKind, u64), StoreError> {
-        let (proc, kind, size) = self.begin_batch_with("info", oid, false)?;
-        self.batch = Some(proc);
-        Ok((kind, size))
+        self.object_info_with(oid, false)
     }
 
     /// Query `(ObjKind, byte_len)` for `oid` via `info <oid>` without transferring object contents.
     pub fn object_info(&mut self, oid: &GitOid) -> Result<(ObjKind, u64), StoreError> {
-        let (proc, kind, size) = self.begin_batch("info", oid)?;
-        self.batch = Some(proc);
-        Ok((kind, size))
+        self.object_info_with(oid, true)
     }
 
     /// Reads a commit, tree or tag, or a small file, which may have up to [`MAX_METADATA_OBJECT_BYTES`].
     pub fn read_object(&mut self, oid: &GitOid) -> Result<(ObjKind, Vec<u8>), StoreError> {
-        let (mut proc, kind, size) = self.begin_batch("contents", oid)?;
-        let target = usize::try_from(size).unwrap_or(usize::MAX);
-        if target > MAX_METADATA_OBJECT_BYTES {
-            return Err(StoreError::failed(format!("{} {} has {size} bytes; the limit is {MAX_METADATA_OBJECT_BYTES}", kind.as_str(), oid.to_hex())));
-        }
-        let mut buf = Vec::with_capacity(target.min(64 * 1024));
-        let mut limited = proc.stdout.by_ref().take(size);
-        let mut chunk = [0u8; 64 * 1024];
-        loop {
-            let n = match limited.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(StoreError::failed(format!("cat-file body read: {e}"))),
-            };
-            buf.try_reserve(n).map_err(|_| StoreError::failed("out of memory reading git object"))?;
-            buf.extend_from_slice(&chunk[..n]);
-        }
-        proc.read_trailing_lf()?;
-        self.batch = Some(proc);
-        Ok((kind, buf))
+        self.stream_object(
+            oid,
+            |e| e,
+            |kind, size, reader| {
+                let target = usize::try_from(size).unwrap_or(usize::MAX);
+                if target > MAX_METADATA_OBJECT_BYTES {
+                    return Err(StoreError::failed(format!("{} {} has {size} bytes; the limit is {MAX_METADATA_OBJECT_BYTES}", kind.as_str(), oid.to_hex())));
+                }
+                let mut buf = Vec::with_capacity(target.min(64 * 1024));
+                let mut chunk = [0u8; 64 * 1024];
+                loop {
+                    let n = match reader.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => n,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(StoreError::failed(format!("cat-file body read: {e}"))),
+                    };
+                    buf.try_reserve(n).map_err(|_| StoreError::failed("out of memory reading git object"))?;
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                Ok((kind, buf))
+            },
+        )
     }
 
     /// Stream an object of any [`ObjKind`] to `consumer`, passing the observed `(kind, size, reader)`.
@@ -814,15 +824,7 @@ impl GitRepo {
         map_store: impl Fn(StoreError) -> E,
         consumer: impl FnOnce(ObjKind, u64, &mut dyn Read) -> Result<T, E>,
     ) -> Result<T, E> {
-        let (mut proc, kind, size) = self.begin_batch("contents", oid).map_err(&map_store)?;
-        let mut limited = proc.stdout.by_ref().take(size);
-        let val = consumer(kind, size, &mut limited)?;
-        if limited.limit() != 0 {
-            return Err(map_store(StoreError::failed("cat-file stream left unread bytes")));
-        }
-        proc.read_trailing_lf().map_err(&map_store)?;
-        self.batch = Some(proc);
-        Ok(val)
+        self.stream_object_with(oid, true, map_store, consumer)
     }
 }
 

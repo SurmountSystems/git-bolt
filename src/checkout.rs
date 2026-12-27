@@ -12,7 +12,8 @@ use crate::digest::{B3Digest, Digest, Format, Scope};
 use crate::error::BoltError;
 use crate::fsutil::read_regular_file;
 use crate::git::{GitOid, GitRepo, ObjKind, check_git_tree, parse_commit, tree_entry_at};
-use crate::tag::{By, Stated, peel};
+use crate::hooks::check::{check_peeled_commit, resolve};
+use crate::tag::{By, Stated};
 use crate::text::{count, sanitize_for_tty, show_path};
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -86,19 +87,12 @@ pub fn verify_checkout(repo: &mut GitRepo, rev: &str, opts: &CheckoutOptions<'_>
 
     // Step 1: verify the commit (and tags / --expect / --strict / duplicate IDs) before trusting its tree.
     let mut verifier = Verifier::new(repo, opts.allow_shallow);
-    let name = verifier.repo.resolve_full_refname(rev).map_err(BoltError::policy)?.unwrap_or_else(|| rev.to_owned());
-    let oid = verifier.repo.rev_parse(rev).map_err(BoltError::policy)?;
-    let peeled = peel(&mut verifier, &name, &oid)?;
-    if peeled.kind != ObjKind::Commit {
-        return Err(BoltError::policy(format!("{} leads to a {}, not to a commit", sanitize_for_tty(rev), peeled.kind.as_str())));
-    }
+    let peeled = resolve(&mut verifier, rev)?;
+    let commit_oid = peeled.oid;
 
     let (commit_digest, missing, files_digest) = match opts.scope {
         Scope::Commit => {
-            let report = verifier.report(&peeled.oid)?;
-            let mut stated = peeled.stated;
-            stated.extend(opts.expected.iter().map(|&digest| Stated { by: By::User, scope: Scope::Commit, digest, covered: false }));
-            stated.iter().try_for_each(|stated| stated.check(&mut verifier, &peeled.oid))?;
+            let report = check_peeled_commit(&mut verifier, peeled, opts.expected)?.report;
             if opts.strict && report.verified.stamp != Stamp::Verified {
                 return Err(BoltError::policy(format!("commit {} has no complete stamp", report.commit.to_hex())));
             }
@@ -107,9 +101,9 @@ pub fn verify_checkout(repo: &mut GitRepo, rev: &str, opts: &CheckoutOptions<'_>
         Scope::Tree => {
             peeled.check(&mut verifier, Scope::Tree)?;
             for &digest in opts.expected {
-                Stated { by: By::User, scope: Scope::Tree, digest, covered: false }.check(&mut verifier, &peeled.oid)?;
+                Stated { by: By::User, scope: Scope::Tree, digest, covered: false }.check(&mut verifier, &commit_oid)?;
             }
-            let files_digest = verifier.digest(&peeled.oid, Scope::Tree, Format::B31)?;
+            let files_digest = verifier.digest(&commit_oid, Scope::Tree, Format::B31)?;
             if !opts.allow_shallow && verifier.repo.has_shallow_grafts() {
                 return Err(BoltError::policy("this repository is a shallow clone (--no-shallow)"));
             }
@@ -117,13 +111,13 @@ pub fn verify_checkout(repo: &mut GitRepo, rev: &str, opts: &CheckoutOptions<'_>
         }
     };
 
-    let (kind, raw_commit) = verifier.repo.read_object(&peeled.oid).map_err(BoltError::from)?;
+    let (kind, raw_commit) = verifier.repo.read_object(&commit_oid).map_err(BoltError::from)?;
     if kind != ObjKind::Commit {
-        return Err(BoltError::seen_twice(format!("{} was read as a commit and then as a {}", peeled.oid.to_hex(), kind.as_str())).about([peeled.oid]));
+        return Err(BoltError::seen_twice(format!("{} was read as a commit and then as a {}", commit_oid.to_hex(), kind.as_str())).about([commit_oid]));
     }
     let (tree_oid, _) = parse_commit(&raw_commit, verifier.repo.object_format).map_err(BoltError::policy)?;
     if verifier.cached_tree_digest(&tree_oid) != Some(files_digest) {
-        return Err(BoltError::seen_twice(format!("commit {} changed tree while it was being checked", peeled.oid.to_hex())).about([peeled.oid]));
+        return Err(BoltError::seen_twice(format!("commit {} changed tree while it was being checked", commit_oid.to_hex())).about([commit_oid]));
     }
 
     // Step 2: walk the verified tree and the checkout directory in lockstep without following symlinks.
@@ -143,7 +137,7 @@ pub fn verify_checkout(repo: &mut GitRepo, rev: &str, opts: &CheckoutOptions<'_>
     if state.total_mismatches > 0 {
         let mut msg = format!(
             "checkout does not match commit {} ({}):\n  {}",
-            peeled.oid.to_hex(),
+            commit_oid.to_hex(),
             count(state.total_mismatches, "difference"),
             state.mismatches.join("\n  ")
         );
@@ -155,7 +149,7 @@ pub fn verify_checkout(repo: &mut GitRepo, rev: &str, opts: &CheckoutOptions<'_>
 
     Ok(CheckoutReport {
         root,
-        commit: peeled.oid,
+        commit: commit_oid,
         digest: commit_digest,
         missing,
         files_digest,

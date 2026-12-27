@@ -209,7 +209,7 @@ pub struct Report {
     pub not_here: Vec<String>,
 }
 
-/// Shared transitive BFS walker for both [`verify_pins`] and [`lock_pins_with`].
+/// Shared transitive BFS walker for both [`verify_pins`] and [`lock_pins`].
 ///
 /// Guarantees by construction that locking and verification walk the exact same transitive
 /// GitHub Actions graph (`depth <= MAX_TRANSITIVE_DEPTH`, identical deduplication of
@@ -345,7 +345,14 @@ pub fn verify_pins(checkout: &Path, policy: &Policy, lockfile: &Lockfile, remote
     BoltError::all(errors).map(|()| report)
 }
 
-/// Options controlling [`lock_pins_with`].
+/// Whether a scheduled pin is a plain repository pin (no `action.yml` scan) or a GitHub Actions
+/// target at either the repository root (`None`) or a subdirectory (`Some(path)`).
+enum PinTarget {
+    Repository,
+    Action(Option<String>),
+}
+
+/// Options controlling [`lock_pins`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LockOptions {
     /// Compute full commit-history digests instead of tree-only digests.
@@ -374,18 +381,6 @@ pub fn lock_pins(
     checkout: &Path,
     policy: &Policy,
     old: &Lockfile,
-    whole_history: bool,
-    remotes: &Remotes,
-    evidence: Option<&Evidence>,
-) -> Result<Lockfile, BoltError> {
-    lock_pins_with(checkout, policy, old, &LockOptions { whole_history, ..LockOptions::default() }, remotes, evidence)
-}
-
-/// [`lock_pins`] with full [`LockOptions`] (`whole_history`, `prune`, `extra`).
-pub fn lock_pins_with(
-    checkout: &Path,
-    policy: &Policy,
-    old: &Lockfile,
     options: &LockOptions,
     remotes: &Remotes,
     evidence: Option<&Evidence>,
@@ -401,7 +396,7 @@ pub fn lock_pins_with(
     let mut wave = Pins::new();
     let mut managed_repos = BTreeSet::new();
     let mut scanned_targets: BTreeSet<(String, GitOid, Option<String>)> = BTreeSet::new();
-    let schedule_pin = |wave: &mut Pins, repo: &str, oid: GitOid, base_scope: Scope, place: String, subpath: Option<Option<String>>| {
+    let schedule_pin = |wave: &mut Pins, repo: &str, oid: GitOid, base_scope: Scope, place: String, target: PinTarget| {
         let rows = old.range((repo.to_owned(), GitOid::Sha1([0; 20]))..).take_while(|((r, _), _)| r == repo);
         let before = rows.map(|(_, row)| row.scope).max();
         let scope = if options.whole_history { Scope::Commit } else { base_scope.max(before.unwrap_or(base_scope)) };
@@ -411,7 +406,7 @@ pub fn lock_pins_with(
         pin.row = pin.row.or(row);
         pin.wanted = Some(pin.wanted.map_or(scope, |cur| cur.max(scope)));
         pin.places.push(place);
-        if let Some(sub) = subpath {
+        if let PinTarget::Action(sub) = target {
             pin.subpaths.insert(sub);
         }
     };
@@ -447,7 +442,7 @@ pub fn lock_pins_with(
             // If policy asks only for `signed-tag` (no lockfile row), still verify and scan its tree
             // for transitive unpinned actions without writing a lockfile row for it.
             if let Some(scope) = asked.row {
-                schedule_pin(wave, &action.repo, oid, scope, action.place, Some(action.subpath));
+                schedule_pin(wave, &action.repo, oid, scope, action.place, PinTarget::Action(action.subpath));
             } else {
                 let pin = wave.entry(key).or_insert_with(|| Pin { signed_tag: asked.signed_tag, ..Pin::new(remotes, &action.repo, oid) });
                 pin.signed_tag = pin.signed_tag.or(asked.signed_tag);
@@ -461,7 +456,7 @@ pub fn lock_pins_with(
     for (repo, oid) in &options.extra {
         managed_repos.insert(repo.clone());
         let asked = policy.asks(repo, old);
-        schedule_pin(&mut wave, repo, *oid, asked.row.unwrap_or(Scope::Tree), "--pin".to_owned(), None);
+        schedule_pin(&mut wave, repo, *oid, asked.row.unwrap_or(Scope::Tree), "--pin".to_owned(), PinTarget::Repository);
     }
 
     let mut errors = problems.into_errors();
