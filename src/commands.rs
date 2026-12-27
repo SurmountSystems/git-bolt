@@ -93,6 +93,7 @@ struct PinFiles {
     checkout: PathBuf,
     policy: Option<Policy>,
     lockfile: Option<Lockfile>,
+    lockfile_is_current: bool,
     lockfile_path: PathBuf,
     remotes: Remotes,
 }
@@ -115,8 +116,13 @@ impl PinFiles {
         let lockfile_path = lockfile_path.unwrap_or_else(|| checkout.join(LOCKFILE_PATH));
         let exists = |path: &Path| is_there(path).map_err(BoltError::policy);
         let policy = if is_named || exists(&policy_path)? { Some(pins::parse_policy(&policy_path).map_err(BoltError::policy)?) } else { None };
-        let lockfile = if exists(&lockfile_path)? { Some(pins::parse_lockfile(&lockfile_path).map_err(BoltError::policy)?) } else { None };
-        Ok(Self { checkout, policy, lockfile, lockfile_path, remotes })
+        let (lockfile, lockfile_is_current) = if exists(&lockfile_path)? {
+            let (rows, is_current) = pins::parse_lockfile_with_version(&lockfile_path).map_err(BoltError::policy)?;
+            (Some(rows), is_current)
+        } else {
+            (None, false)
+        };
+        Ok(Self { checkout, policy, lockfile, lockfile_is_current, lockfile_path, remotes })
     }
 
     fn verify(self, evidence: Option<&Evidence>) -> Result<pins::Report, BoltError> {
@@ -240,9 +246,9 @@ pub fn verify_pins(args: &Args) -> Done {
 }
 
 pub fn lock(args: &Args) -> Done {
-    let PinFiles { checkout, policy, lockfile, lockfile_path, remotes } = PinFiles::read(checkout(), Some(args))?;
+    let PinFiles { checkout, policy, lockfile, lockfile_is_current, lockfile_path, remotes } = PinFiles::read(checkout(), Some(args))?;
     let extra: Vec<_> = args.values("--pin").map(pins::parse_pin_spec).collect::<Result<_, _>>().map_err(|why| args.wrong(&format!("--pin: {why}")))?;
-    let is_legacy_header = lockfile.is_some() && !pins::is_current_lockfile(&lockfile_path).map_err(BoltError::policy)?;
+    let is_legacy_header = lockfile.is_some() && !lockfile_is_current;
     let (is_new, old, policy) = (lockfile.is_none(), lockfile.unwrap_or_default(), policy.unwrap_or_default());
     let evidence = open().ok().map(|repo| Evidence::of(&repo));
     let options = pins::LockOptions { whole_history: args.has("--full-history"), prune: args.has("--prune"), extra };

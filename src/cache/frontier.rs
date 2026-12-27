@@ -516,16 +516,16 @@ impl Frontier {
     }
 
     /// Writes it for the next hook. `state` is that of the Notebook which has recorded everything in it.
-    pub(crate) fn publish(mut self, state: B3Digest, facts: impl Iterator<Item = (GitOid, Fact)>) -> Option<()> {
+    pub(crate) fn publish(mut self, state: B3Digest, facts: Vec<(GitOid, Fact)>) -> Option<()> {
         if matches!(self.sources, Sources::Uncovered) {
             return None;
         }
         self.sources = Sources::Uncovered;
-        let mut facts = facts.peekable();
-        if facts.peek().is_some() {
+        if !facts.is_empty() {
             self.seal.witness_packs(&self.common);
         } else if !self.changed && self.prior == Some(state) {
-            return self.seal_still_valid().then_some(());
+            // Nothing to write: the on-disk manifest already reflects this seal and Notebook state.
+            return Some(());
         }
         let mut prefix = MAGIC.to_vec();
         prefix.push(self.fmt.oid_len() as u8);

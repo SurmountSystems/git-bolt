@@ -222,8 +222,7 @@ impl Catalog {
         None
     }
 
-    pub(super) fn extend(&mut self, dir: &Path, like: &Path, facts: impl Iterator<Item = (GitOid, Fact)>) -> Option<()> {
-        let mut rows: Vec<_> = facts.collect();
+    pub(super) fn extend(&mut self, dir: &Path, like: &Path, mut rows: Vec<(GitOid, Fact)>) -> Option<()> {
         if rows.len() + self.hot.len() <= HOT {
             self.hot.extend(rows);
             return Some(());

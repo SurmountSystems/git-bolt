@@ -120,14 +120,6 @@ fn parse_repo(text: &str, legacy_repo: bool) -> Result<String, String> {
     if legacy_repo { github_repo_url(text) } else { repo_url(text) }
 }
 
-/// Whether `path` already starts with the current lockfile header (`# git-bolt-pins-v5`).
-pub fn is_current_lockfile(path: &Path) -> Result<bool, String> {
-    let text = read_text_file(path)?;
-    let line = text.split('\n').next().unwrap_or("");
-    let first = line.strip_suffix('\r').unwrap_or(line);
-    Ok(first == LOCKFILE_HEADER)
-}
-
 /// What `.bolt/policy` asks for. Without that file, every action needs a row in the lockfile.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Policy {
@@ -166,7 +158,7 @@ impl Policy {
 
 /// Reads the first line with `header`, and the others with `line`, without those that are empty or a
 /// comment.
-fn read_lines<H: Copy>(path: &Path, header: impl Fn(&str) -> Result<H, String>, mut line: impl FnMut(H, &str) -> Result<(), String>) -> Result<(), String> {
+fn read_lines<H: Copy>(path: &Path, header: impl FnOnce(&str) -> Result<H, String>, mut line: impl FnMut(H, &str) -> Result<(), String>) -> Result<(), String> {
     let text = read_text_file(path)?;
     let blame = |n: usize, why: String| format!("{}:{}: {why}", path.display(), n + 1);
     let mut lines = text.split('\n').map(|text| text.strip_suffix('\r').unwrap_or(text)).enumerate();
@@ -210,10 +202,13 @@ pub fn parse_policy(path: &Path) -> Result<Policy, String> {
     Ok(policy)
 }
 
-pub fn parse_lockfile(path: &Path) -> Result<Lockfile, String> {
+/// Parses a lockfile and also reports whether its header is already the current version (`# git-bolt-pins-v5`).
+pub fn parse_lockfile_with_version(path: &Path) -> Result<(Lockfile, bool), String> {
     let mut rows = Lockfile::new();
+    let mut is_current = false;
     let header = |line: &str| {
         let known = LOCKFILE_HEADERS.iter().find(|(header, _, _)| *header == line);
+        is_current = line == LOCKFILE_HEADER;
         known.map(|(_, format, legacy)| (*format, *legacy)).ok_or_else(|| format!("the first line has to be `{LOCKFILE_HEADER}`"))
     };
     read_lines(path, header, |(format, legacy_repo), line| {
@@ -223,7 +218,11 @@ pub fn parse_lockfile(path: &Path) -> Result<Lockfile, String> {
             _ => Ok(()),
         }
     })?;
-    Ok(rows)
+    Ok((rows, is_current))
+}
+
+pub fn parse_lockfile(path: &Path) -> Result<Lockfile, String> {
+    parse_lockfile_with_version(path).map(|(rows, _)| rows)
 }
 
 fn parse_row(line: &str, format: Format, legacy_repo: bool) -> Result<((String, GitOid), Row), String> {

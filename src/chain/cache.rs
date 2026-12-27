@@ -170,6 +170,6 @@ fn nothing_is_kept_when_something_was_read_from_another_file() {
         }
         verifier.hash_object(ObjKind::Blob, &file).unwrap();
         let (frontier, facts) = verifier.into_facts().unwrap();
-        assert_eq!(frontier.publish([0; 32], facts.into_iter()).is_some(), !comes_and_goes);
+        assert_eq!(frontier.publish([0; 32], facts).is_some(), !comes_and_goes);
     }
 }

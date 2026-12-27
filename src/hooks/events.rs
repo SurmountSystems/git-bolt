@@ -197,7 +197,7 @@ fn verify_objects(
     match recorded? {
         Some(Recorded::New(_)) => {
             if let Some((frontier, facts)) = facts {
-                let _ = frontier.publish(writer.state(), facts.into_iter());
+                let _ = frontier.publish(writer.state(), facts);
             }
             Ok(true)
         }

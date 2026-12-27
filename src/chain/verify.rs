@@ -251,20 +251,32 @@ impl Open {
     fn close(self, oid: GitOid, raw: &[u8], cache: &DigestCache) -> Result<Verified, ChainError> {
         let format = oid.format();
         let (tree, parents) = parse_commit(raw, format).map_err(ChainError::malformed)?;
-        let known: Vec<Option<Verified>> = if self.cut { vec![None; parents.len()] } else { parents.iter().map(|parent| cache.verified(parent)).collect() };
-        let missing = if self.cut { Some(oid) } else { known.iter().flatten().find_map(|parent| parent.missing) };
-        let digests: Vec<Option<B3Digest>> = known.iter().map(|parent| parent.and_then(|parent| parent.digest)).collect();
         let stamps = if self.stamped { Stamps::read(raw)? } else { Stamps::default() };
         let record = stamps.of(format);
-        for (id, computed) in parents.iter().zip(&digests) {
-            if let (Some(stated), Some(computed)) = (record.and_then(|record| record.of_parent(id)), computed)
-                && stated != *computed
-            {
-                return Err(wrong("parent", id, &stated, computed, oid));
+        let mut missing = self.cut.then_some(oid);
+        let mut parent_digests = (!self.cut || parents.is_empty()).then(|| Vec::with_capacity(parents.len()));
+        if !self.cut {
+            for id in &parents {
+                let known = cache.verified(id);
+                if missing.is_none() {
+                    missing = known.and_then(|parent| parent.missing);
+                }
+                match known.and_then(|parent| parent.digest) {
+                    Some(ref computed) => {
+                        if let Some(stated) = record.and_then(|record| record.of_parent(id))
+                            && stated != *computed
+                        {
+                            return Err(wrong("parent", id, &stated, computed, oid));
+                        }
+                        if let Some(list) = &mut parent_digests {
+                            list.push(*computed);
+                        }
+                    }
+                    None => parent_digests = None,
+                }
             }
         }
-        let digests: Option<Vec<B3Digest>> = digests.into_iter().collect();
-        let digest = digests.map(|parents| hash_commit(Format::B31, &canonical_commit(Format::B31, &self.files, &parents, raw)));
+        let digest = parent_digests.map(|parents| hash_commit(Format::B31, &canonical_commit(Format::B31, &self.files, &parents, raw)));
         let stamp = match record {
             None => Stamp::None,
             Some(record) if !record.is_for(&tree, &parents) => Stamp::Copied,
