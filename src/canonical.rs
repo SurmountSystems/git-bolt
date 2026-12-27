@@ -240,6 +240,41 @@ pub fn canonical_tree(entries: &[TreeEntry<'_>]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// How much of a canonical tree is buffered before spilling into a streaming BLAKE3 hasher,
+/// so that small directories (the common case) hash in one shot without allocating a `Hasher`.
+const MAX_DIR_BUFFER_BYTES: usize = if cfg!(test) { 64 } else { 16 * 1024 };
+
+/// Incremental canonical directory digest accumulator shared across sequential history verification,
+/// parallel prefetcher hashing, and checkout re-authentication.
+///
+/// Small directories hash in one shot via [`hash_directory`]; large directories spill into a
+/// streaming [`Hasher`] once the buffer reaches `MAX_DIR_BUFFER_BYTES`, keeping memory bounded.
+#[derive(Default)]
+pub(crate) struct DirHasher {
+    encoded: Vec<u8>,
+    hasher: Option<Hasher>,
+}
+
+impl DirHasher {
+    pub(crate) fn push(&mut self, mode: &[u8], name: &[u8], target: &Target) {
+        encode_tree_entry(&mut self.encoded, mode, name, target);
+        if self.encoded.len() >= MAX_DIR_BUFFER_BYTES {
+            self.hasher.get_or_insert_with(directory_hasher).update(&self.encoded);
+            self.encoded.clear();
+        }
+    }
+
+    pub(crate) fn finish(self) -> B3Digest {
+        match self.hasher {
+            None => hash_directory(&self.encoded),
+            Some(mut hasher) => {
+                hasher.update(&self.encoded);
+                *hasher.finalize().as_bytes()
+            }
+        }
+    }
+}
+
 /// Appends one entry, whose mode, name and order have been checked, to a canonical tree.
 pub(crate) fn encode_tree_entry(out: &mut Vec<u8>, mode: &[u8], name: &[u8], target: &Target) {
     out.extend_from_slice(mode);

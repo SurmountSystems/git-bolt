@@ -72,7 +72,7 @@ of("src/chain/hash.rs",
 )
 of("src/chain/parallel.rs",
     ("lib", "in a long history, a malformed directory has a digest",
-     "    check_git_tree(raw, fmt).ok()?;\n    let mut encoded", "    let mut encoded"),
+     "    check_git_tree(raw, fmt).ok()?;\n    let mut dir", "    let mut dir"),
     ("lib", "in a long history, a file can be where a directory has to be",
      "filter(|&size| kind == wanted && size <= MAX_OBJECT_BYTES)", "filter(|&size| size <= MAX_OBJECT_BYTES)"),
     ("lib", "in a long history, directories can be within one another without end",

@@ -5,7 +5,7 @@
 
 use super::cache::{DigestCache, Tree};
 use super::hash::{file_digest, hash_content};
-use crate::canonical::{MAX_TREE_DEPTH, Target, encode_tree_entry, hash_directory};
+use crate::canonical::{DirHasher, MAX_TREE_DEPTH, Target};
 use crate::digest::B3Digest;
 use crate::git::{
     GitOid, GitRepo, ObjKind, ObjectFormat, StoreErrorKind, check_git_tree, parent_at, parse_batch_header, parse_commit, read_bounded_batch_line, tree_entry_at,
@@ -226,7 +226,7 @@ fn list(worker: &mut Worker, oids: &[GitOid], fmt: ObjectFormat) -> (Vec<GitOid>
 /// Hashes a directory if everything in it is known. Otherwise it returns the directories in it that are not.
 fn hash_dir(fmt: ObjectFormat, raw: &[u8], cache: &DigestCache) -> Option<Result<Tree, BTreeSet<GitOid>>> {
     check_git_tree(raw, fmt).ok()?;
-    let mut encoded = Vec::with_capacity(2 * raw.len());
+    let mut dir = DirHasher::default();
     let mut to_come = BTreeSet::new();
     let (mut at, mut height, mut submodules) = (0, 1, false);
     while let Some(entry) = tree_entry_at(raw, at, fmt).ok()? {
@@ -244,12 +244,14 @@ fn hash_dir(fmt: ObjectFormat, raw: &[u8], cache: &DigestCache) -> Option<Result
             to_come.insert(entry.oid);
             continue;
         };
-        encode_tree_entry(&mut encoded, entry.mode, entry.name, &target);
+        if to_come.is_empty() {
+            dir.push(entry.mode, entry.name, &target);
+        }
     }
     if !to_come.is_empty() {
         return Some(Err(to_come));
     }
-    (height <= MAX_TREE_DEPTH).then(|| Ok(Tree { digest: hash_directory(&encoded), height, submodules }))
+    (height <= MAX_TREE_DEPTH).then(|| Ok(Tree { digest: dir.finish(), height, submodules }))
 }
 
 /// Hashes the files and directories of all commits that the walk from `tip` will come to, if these

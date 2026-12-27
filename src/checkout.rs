@@ -6,7 +6,7 @@
 //! entry-by-entry directly against the verified commit's tree without asking Git to filter bytes
 //! and without ever following a symbolic link.
 
-use crate::canonical::{MAX_TREE_DEPTH, Target, directory_hasher, encode_tree_entry, file_hasher, hash_file};
+use crate::canonical::{DirHasher, MAX_TREE_DEPTH, Target, file_hasher, hash_file};
 use crate::chain::{Stamp, Verifier};
 use crate::digest::{B3Digest, Digest, Format, Scope};
 use crate::error::BoltError;
@@ -205,8 +205,7 @@ impl WalkState<'_, '_> {
             check_git_tree(&raw_tree, format).map_err(BoltError::policy)?;
 
             // Re-authenticate the raw tree bytes against the verified BLAKE3 directory digest from Step 1.
-            let mut hasher = directory_hasher();
-            let mut encoded = Vec::new();
+            let mut dir = DirHasher::default();
             let mut entries = Vec::new();
             let mut at = 0;
             while let Some(entry) = tree_entry_at(&raw_tree, at, format).map_err(BoltError::policy)? {
@@ -221,12 +220,10 @@ impl WalkState<'_, '_> {
                 } else {
                     (Target::File(self.verifier.file_digest(&entry.oid)?), None)
                 };
-                encode_tree_entry(&mut encoded, entry.mode, entry.name, &target);
-                hasher.update(&encoded);
-                encoded.clear();
+                dir.push(entry.mode, entry.name, &target);
                 entries.push((entry.mode_val, entry.name, entry.oid, child_digest));
             }
-            if *hasher.finalize().as_bytes() != frame.expected_digest {
+            if dir.finish() != frame.expected_digest {
                 return Err(BoltError::seen_twice(format!("directory {} changed while it was being checked", frame.tree.to_hex())).about([frame.tree]));
             }
 

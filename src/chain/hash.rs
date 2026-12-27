@@ -3,10 +3,9 @@
 use super::ChainError;
 use super::cache::{DigestCache, Tree};
 use super::held::Held;
-use crate::canonical::{MAX_TREE_DEPTH, SMALL_FILE, Target, directory_hasher, encode_tree_entry, file_hasher, hash_directory, hash_file};
+use crate::canonical::{DirHasher, MAX_TREE_DEPTH, SMALL_FILE, Target, file_hasher, hash_file};
 use crate::digest::B3Digest;
 use crate::git::{GitOid, GitRepo, ObjKind, check_git_tree, parse_tag_target, tree_entry_at};
-use blake3_servil_core::convenience::Hasher;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Read};
 
@@ -49,31 +48,19 @@ fn read_tree(repo: &mut GitRepo, oid: &GitOid) -> Result<Vec<u8>, ChainError> {
     }
 }
 
-/// How much of a canonical tree is collected before it is hashed, so that a small one, as most
-/// are, is hashed in one go.
-const MAX_ENCODED_BYTES: usize = if cfg!(test) { 64 } else { 16 * 1024 };
-
 /// A directory that the walk is inside of.
 #[derive(Default)]
 struct Open {
     /// Where the entry starts that the walk is at.
     at: usize,
-    /// The canonical tree so far, except for what `hasher` already has.
-    encoded: Vec<u8>,
-    hasher: Option<Hasher>,
+    dir: DirHasher,
     height: usize,
     submodules: bool,
 }
 
 impl Open {
     fn close(&mut self) -> Tree {
-        let digest = match &mut self.hasher {
-            None => hash_directory(&self.encoded),
-            Some(hasher) => {
-                hasher.update(&self.encoded);
-                *hasher.finalize().as_bytes()
-            }
-        };
+        let digest = std::mem::take(&mut self.dir).finish();
         Tree { digest, height: self.height + 1, submodules: self.submodules }
     }
 }
@@ -162,11 +149,7 @@ pub(super) fn tree_digest_with(
         } else {
             Target::File(file_digest(repo, &entry.oid, cache)?)
         };
-        encode_tree_entry(&mut open.encoded, entry.mode, entry.name, &target);
-        if open.encoded.len() >= MAX_ENCODED_BYTES {
-            open.hasher.get_or_insert_with(directory_hasher).update(&open.encoded);
-            open.encoded.clear();
-        }
+        open.dir.push(entry.mode, entry.name, &target);
         open.at = entry.end;
     }
 }
@@ -195,7 +178,7 @@ pub(crate) fn follow_tags(repo: &mut GitRepo, start: &GitOid, mut on_tag: impl F
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::canonical::canonical_tree;
+    use crate::canonical::{canonical_tree, hash_directory};
     use crate::git::TestRepo;
 
     /// The definition in `SPEC.md`, without any of the walk's economies.
